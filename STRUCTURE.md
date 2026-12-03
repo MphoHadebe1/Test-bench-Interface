@@ -11,8 +11,8 @@ The message format and the screens come from the document *Test Bench - Monitor 
 | Phase | What | State |
 |---|---|---|
 | 1 | Raw link monitor: connection status, bytes in hex and text, counters, pause, save, clear | Done (old build steps 1 to 12) |
-| 2 | **Backend** for the test bench: protocol layer, sending, component state, tests, series, navigation, persistence, console run | This document, section 10 |
-| 3 | **Frontend**: 2x2 overview, component event screen, analysis panel | Specified in section 11, built after Phase 2 passes |
+| 2 | **Backend** for the test bench: protocol layer, sending, component state, tests, series, navigation, persistence, console run | This document, section 11 |
+| 3 | **Frontend**: 2x2 overview, component event screen, analysis panel | Specified in section 12, built after Phase 2 passes |
 
 Phase 2 is built and proven in a console (`bench_cli.py`) before any new screen exists.
 
@@ -20,7 +20,9 @@ Phase 2 is built and proven in a console (`bench_cli.py`) before any new screen 
 
 - The app **reads and sends**. The old rule "this app only reads" and "no send box" no longer applies.
 - **Nothing is sent automatically.** Every message sent is one user action.
-- A send is refused unless the link is Connected **and** the component's link code allows the PC to send (section 5.5).
+- Each component has its own **controls** (what the user adjusts) and its own **feedback** (what the micro sends back), section 6. For now the only control is the ESC/Motor's **throttle**.
+- Each component's data is saved in **its own CSV file**, four in all (section 11.9).
+- A send is refused unless the link is Connected, the component's link code allows the PC to send (section 5.5), and the control and value are valid for that component.
 - Sending values to an ESC/Motor can spin a real motor, and strobes can light. Test with the motor unloaded and clear of people.
 - The raw link view from Phase 1 stays as a debug view of the exact bytes.
 - Only the USB/COM link between the PC and the converter is monitored. Other converter channels are out of scope.
@@ -87,8 +89,10 @@ The header and the package list the components in a different order. This is tak
 | Bit | Meaning |
 |---|---|
 | 1 | RPM |
-| 2 | BERP (spelled as in the PDF) |
+| 2 | BERP (spelled as in the PDF). Not used yet: its meaning is not known, so the monitor works with RPM only for now. |
 | 3 to 8 | Not defined (reserved) |
+
+The PDF defines information bits for RPM and BERP only. The ESC/Motor's **throttle** needs an information kind too. Until the project owner decides, `protocol.py` uses information bit 3 for it (the third bit from the left, `0x20`) as a placeholder.
 
 ### 5.5 Link codes
 
@@ -128,7 +132,43 @@ The header and the package list the components in a different order. This is tak
 
 Changing the real format later touches `protocol.py` only. Nothing else in the monitor knows the byte layout.
 
-## 6. Folder layout
+## 6. Components: what the user does and what the micro sends
+
+Each component has two sides:
+
+- **Controls**: what the user adjusts. The PC sends these to the micro.
+- **Feedback**: what the micro sends back. The PC receives these.
+
+| Component | User controls (PC to micro) | Feedback (micro to PC) |
+|---|---|---|
+| ESC/Motor | **Throttle** (the only control for now) | **RPM** (the only reading for now; more can be added later) |
+| Strobes | Not defined yet | Not defined yet |
+| GPS | Not defined yet | GPS value (named in the PDF, contents not defined yet) |
+| Lidar | Not defined yet | Not defined yet |
+
+A component with no controls shows "No user controls defined yet" in place of a control panel. Its link-code rules still apply, and its feedback is still received, logged and saved.
+
+### 6.1 Component profiles (`components.py`)
+
+A data-only registry that describes every component. It holds no logic.
+
+| Field | Meaning |
+|---|---|
+| Control: kind | The information kind the user sends, for example Throttle |
+| Control: label, unit | How it is named and measured on screen |
+| Control: minimum, maximum, step, default | The allowed values. A value outside the range is refused. |
+| Control: `expects` | The feedback kinds that answer this control. For Throttle: RPM. |
+| Feedback: kind, label, unit | A reading the micro sends, for example RPM |
+| CSV file name | `strobes.csv`, `gps.csv`, `esc_motor.csv` or `lidar.csv` |
+
+Rules:
+
+- The frontend builds each component's controls and readings **from the profile**. No screen code is written per control.
+- `commands` checks every send against the profile.
+- Adding a control or a reading means adding one entry. `protocol.py` supplies the information bit for each kind.
+- The ESC/Motor's starting profile: control Throttle (answered by RPM), feedback RPM. BERP is left out until its meaning is known. The throttle unit and range are for the project owner to decide, for example a percentage.
+
+## 7. Folder layout
 
 ```
 protocol_monitor/
@@ -146,7 +186,9 @@ protocol_monitor/
   protocol.py             NEW  byte structuring (owner writes; placeholder first)
   frame_assembler.py      NEW  cuts the byte stream into whole messages
   bench_core.py           NEW  owner of component state, tests and counters
-  commands.py             NEW  preview and send a value, with the link-code rules
+  components.py           NEW  profile of each component: its controls, its feedback, its CSV name
+  commands.py             NEW  preview and send a value, with the link-code and profile rules
+  component_log.py        NEW  one CSV file per component, written as data arrives
   series_store.py         NEW  time series and statistics for the analysis panel
   navigator.py            NEW  which screen is showing, and why
   bench_store.py          NEW  saves and loads last connected, tests and summaries
@@ -159,22 +201,23 @@ protocol_monitor/
     component_card.py     Phase 3  one card
     component_screen.py   Phase 3  event screen: component, feedback, analysis panel
     message_strip.py      Phase 3  coloured binary of the latest messages
-  data/                   bench_state.json (not committed)
+  data/                   strobes.csv  gps.csv  esc_motor.csv  lidar.csv  bench_state.json  (not committed)
   logs/                   saved raw logs (not committed)
   report/                 the write-up, kept apart from the code
   tests/
     test_formatter.py  test_monitor_core.py  fake_source.py                     Phase 1
-    test_protocol.py  test_frame_assembler.py  test_bench_core.py
-    test_commands.py  test_series_store.py  test_navigator.py  test_bench_store.py
+    test_protocol.py  test_components.py  test_frame_assembler.py  test_bench_core.py
+    test_serial_link.py  test_commands.py  test_component_log.py
+    test_series_store.py  test_navigator.py  test_bench_store.py
     fake_microcontroller.py   a pretend micro for building without hardware
 ```
 
-## 7. What each file does
+## 8. What each file does
 
 | File | Responsibility |
 |---|---|
-| `main.py` | Creates the watcher, the connector, the cores and the window. Starts the watcher and the UI loop. |
-| `bench_cli.py` | Runs the backend in a console, against the fake micro or the real port. Prints events. Proves Phase 2 with no window. |
+| `main.py` | Creates the watcher, the connector, the cores and the window. Starts the watcher and the UI loop. `--fake` runs the app against the fake microcontroller, with no hardware. |
+| `bench_cli.py` | Runs the backend in a console, against the fake micro or the real port. Prints events. Proves Phase 2 with no window. Options: `--fake`, `--silent`, `--send COMPONENT KIND VALUE`, `--send-raw "HEX BYTES"`, `--seconds N`. |
 | `config.py` | Settings only. No logic. |
 | `models.py` | Shapes and names. No behaviour. |
 | `formatter.py` | Bytes to hex string and readable string. |
@@ -183,42 +226,45 @@ protocol_monitor/
 | `monitor_core.py` | Raw log: direction, rows, counters, Idle, Active and Timeout. Keeps one open row per direction so two-way traffic does not fragment. |
 | `protocol.py` | Section 5.7. |
 | `frame_assembler.py` | Takes the incoming byte stream and uses `protocol.frame_length` to cut whole messages. Handles messages in pieces, several in one read, and junk between messages. Discards a half message after `FRAME_TIMEOUT_S`. Reports malformed data. |
-| `bench_core.py` | The only owner of component state (section 10). Applies received and sent messages, runs tests, counts errors, and raises events. |
-| `commands.py` | `preview()` returns the bits and bytes for a component, information kind and value without sending. `send_value()` checks the rules, encodes and sends. Returns ok or a reason for refusing. |
+| `bench_core.py` | The only owner of component state (section 11). Applies received and sent messages, runs tests, counts errors, and raises events. |
+| `components.py` | Section 6.1. The profile of each component. Also gives each component's CSV file name. |
+| `commands.py` | `preview()` returns the bits and bytes for a component, control kind and value without sending. `send_value()` checks the rules, including the component's profile, then encodes and sends. Returns ok or a reason for refusing. |
+| `component_log.py` | Section 11.9. Writes every message and link change for a component to that component's own CSV file. |
 | `series_store.py` | Bounded time series per component, information kind and source (received or sent), plus statistics. |
-| `navigator.py` | The active screen (Overview or one component), the selected component and badges (section 10.6). |
+| `navigator.py` | The active screen (Overview or one component), the selected component and badges (section 11.6). |
 | `bench_store.py` | Saves and loads the persistent part of the state to `data/bench_state.json`. |
-| `bench_runtime.py` | Builds the assembler, core, commands, series, navigator and store and connects them. Receives events from the serial threads in a queue and applies them on the UI thread (`process()`). |
+| `bench_runtime.py` | Builds the assembler, core, commands, series, navigator, component log and store and connects them. Receives events from the serial threads in a queue and applies them on the UI thread (`process()`). |
 | `ui/*` | Display what the backend publishes. Never open a port and never decode bytes. |
 | `tests/fake_microcontroller.py` | A fake micro with the same read, write and close interface as a serial port, so `serial_link` runs against it unchanged. It sends connection messages, answers values, and can go silent, echo, send a bad checksum or send half a message. |
 
-## 8. Rules between files
+## 9. Rules between files
 
 - The UI displays what the backend publishes. It never opens a COM port and never decodes bytes.
 - `serial_link` moves bytes and reports events. It never decodes, formats or chooses a state.
 - `protocol.py` is the only file that knows the byte layout.
 - `bench_core` is the only place that stores component state, tests and counters. `monitor_core` is the only place that stores the raw log.
 - **Threading.** The reader and writer threads only move bytes and put events on a queue. Everything else (assembler, `bench_core`, `commands`, `series_store`, `navigator`, `bench_store`, and the window) runs on one thread, the UI thread, so these files need no locks. `monitor_core` keeps its lock because it is also called from the reader thread.
-- Modules talk through events (section 10.9) and plain method calls. They do not reach into each other's state.
+- Modules talk through events (section 11.10) and plain method calls. They do not reach into each other's state.
 - Colours and fonts live in `ui/theme.py` only.
 
-## 9. Data shapes (`models.py`)
+## 10. Data shapes (`models.py`)
 
 | Model | Fields |
 |---|---|
 | `Component` | Strobes, GPS, ESC/Motor, Lidar |
 | `LinkCode` | `NONE` 00, `RECEIVE_ONLY` 01, `SEND_ONLY` 10, `BOTH` 11, with `pc_receives` and `pc_sends` |
-| `InfoKind` | RPM, BERP |
+| `InfoKind` | RPM, THROTTLE. More are added as the profiles grow (BERP once its meaning is known). The bit for each kind is set in `protocol.py`. |
 | `MessageKind` | Connection, Data |
 | `Direction` | To PC, To micro, Both. The old "To converter" now reads "To micro", because the converter is only the wire. Messages always have one direction. Both appears only as a link code and a live indicator. |
 | `Message` | kind, direction, time, raw bytes, checksum OK, checksum value, echo flag. A connection message adds the link code of each component. A data message adds the component, information kind and value. |
-| `TestRecord` | component, information kind, value sent, feedback value, time sent, time replied, duration, outcome (passed or no reply) |
+| `ControlSpec`, `FeedbackSpec` | One control or one reading in a component profile (section 6.1) |
+| `TestRecord` | id, component, control kind, value sent, feedback kind, feedback value, time sent, time replied, duration, outcome (passed or no reply) |
 | Component state | link code, last connected, latest value per information kind, message history, tests performed (total, passed, no reply), summary of the previous test |
 | Counters | messages and bytes each way, bad checksums, malformed frames, echoes |
 
-## 10. Backend behaviour
+## 11. Backend behaviour
 
-### 10.1 Receiving
+### 11.1 Receiving
 
 ```
 reader thread -> queue -> UI thread: raw log (monitor_core) and frame_assembler
@@ -231,37 +277,39 @@ frame_assembler -> protocol.decode -> bench_core -> events
 - A data message updates the component's latest value, history and series, but only if its link code lets the PC receive (`01` or `11`). Otherwise it is logged with a warning and not applied.
 - If the cable is pulled, every component goes to `00`. Last connected is kept.
 
-### 10.2 Sending
+### 11.2 Sending
 
-1. The user picks the component, information kind and value.
+1. The user adjusts a control of the component, for example the ESC/Motor's throttle, and picks a value.
 2. `preview()` shows the bits and bytes, without sending.
-3. `send_value()` checks the rules (10.3), calls `protocol.encode`, then **records the sent message first** and only then queues the bytes for the writer thread. This keeps the order right: a fast reply can never appear above the message that caused it.
-4. It opens a pending test (10.4).
+3. `send_value()` checks the rules (11.3), calls `protocol.encode`, then **records the sent message first** and only then queues the bytes for the writer thread. This keeps the order right: a fast reply can never appear above the message that caused it.
+4. It opens a pending test (11.4).
 
-### 10.3 Rules for sending
+### 11.3 Rules for sending
 
 A send is **refused with a reason** (nothing is written) when:
 
 - the link is not Connected
 - the component's link code does not allow the PC to send (`00` or `01`)
+- the kind is not one of the component's controls (for example RPM is feedback only, and a component with no controls cannot be sent to)
+- the value is outside the control's minimum and maximum
 - `protocol.encode` cannot encode the value
 - the writer queue is full
 
-### 10.4 Tests
+### 11.4 Tests
 
-A **test** is a value sent to a component plus the microcontroller's feedback.
+A **test** is a control value sent to a component plus the microcontroller's feedback.
 
 - A pending test is created when a value is sent.
-- Feedback is the next received data message from the same component and information kind. It is matched to the **oldest** pending test of that component and kind.
+- Feedback is the next received data message from the same component whose kind is in that control's `expects` list. For the throttle that is RPM. It is matched to the **oldest** pending test of that component and control.
 - Outcome **passed** when feedback arrives within `REPLY_TIMEOUT_S`, otherwise **no reply**. The feedback value is stored but not compared with the value sent, because the PDF does not say how they relate.
 - `tick()` (about every 50 ms) closes the tests that timed out.
 - Each component keeps total, passed and no-reply counts and the summary of its previous test: value sent, feedback, outcome, duration and time. These feed the overview card ("tests performed", "summary of previous test").
 
-### 10.5 Echo
+### 11.5 Echo
 
 With a TX-to-RX jumper (loopback), or a micro that echoes, the PC receives its own message. A received message with the same bytes as the last sent message, within `ECHO_WINDOW_S`, is marked **echo**. Echoes are shown in the log, counted, and **not applied** to component state or tests.
 
-### 10.6 Navigation
+### 11.6 Navigation
 
 | Event | Result |
 |---|---|
@@ -270,7 +318,9 @@ With a TX-to-RX jumper (loopback), or a micro that echoes, the PC receives its o
 | The user is on a component screen and **another** component connects | No switch. A badge appears on that card, so the screen does not jump while the user interacts. |
 | The user clicks a card or Back | Manual choice always wins. |
 
-### 10.7 Series for the analysis panel
+### 11.7 Series for the analysis panel
+
+For the ESC/Motor this gives Throttle (sent) and RPM (received) as separate series, so the panel can plot a command against its response.
 
 | Function | Returns |
 |---|---|
@@ -278,11 +328,45 @@ With a TX-to-RX jumper (loopback), or a micro that echoes, the PC receives its o
 | `series(component, kind, source)` | Time and value points, at most `SERIES_MAX_POINTS` |
 | `stats(component, kind, source)` | Latest, minimum, maximum, average, count and rate |
 
-### 10.8 Persistence
+### 11.8 Persistence
 
 `data/bench_state.json` holds, per component, the last-connected time, the tests list (at most `TEST_HISTORY_MAX`) and the previous-test summary. It is saved when a test finishes and when a component connects, written to a temporary file and then renamed, so a crash cannot leave half a file. A missing or damaged file is treated as empty and never stops the app.
 
-### 10.9 Events the frontend will use
+### 11.9 Component data files (CSV)
+
+Each component has its **own CSV file**, written as data arrives. Four files, created with a header when the app starts if they do not exist:
+
+| Component | File |
+|---|---|
+| Strobes | `data/strobes.csv` |
+| GPS | `data/gps.csv` |
+| ESC/Motor | `data/esc_motor.csv` |
+| Lidar | `data/lidar.csv` |
+
+| Column | Content |
+|---|---|
+| `session` | The start time of this run of the app, so runs can be told apart |
+| `time` | Date and time to the millisecond |
+| `direction` | To PC or To micro (blank for a link row) |
+| `type` | `data`, `link` or `warning` |
+| `information` | The kind, for example RPM or Throttle. `link` for a link row. |
+| `value` | The value, or the link code for a link row |
+| `raw_hex` | The message bytes in hex |
+| `checksum_ok` | yes or no |
+| `echo` | yes or no |
+| `test_id` | The test this row belongs to, if any, so a command and its feedback can be joined |
+
+Rules:
+
+- A file holds **every message for that component**, sent and received. Echoes and bad checksums are written too, and flagged.
+- A connection message adds a `link` row to the file of **each component whose link code changed**. Components whose code did not change get no row.
+- Files are **appended**, never rewritten. The header is written once.
+- Rows are buffered and flushed every `COMPONENT_CSV_FLUSH_S` and on exit, so a crash loses about a second at most.
+- Written from the UI thread only.
+- **A file locked by another program** (Excel locks an open CSV on Windows): rows are held in memory, one `status_message` says so, and the write is retried. Past `COMPONENT_CSV_BUFFER_MAX` rows the oldest are dropped and counted. The app never stops.
+- These files are separate from the raw log saved by the Save log button (`logs/`) and from `bench_state.json` (summaries). They are not committed to git.
+
+### 11.10 Events the frontend will use
 
 | Event | Raised when |
 |---|---|
@@ -296,7 +380,7 @@ With a TX-to-RX jumper (loopback), or a micro that echoes, the PC receives its o
 | `series_updated` | A series gets a point |
 | `status_message` | A short note for the user (port busy, send refused, and so on) |
 
-### 10.10 Edge cases
+### 11.11 Edge cases
 
 | Case | Behaviour |
 |---|---|
@@ -310,13 +394,14 @@ With a TX-to-RX jumper (loopback), or a micro that echoes, the PC receives its o
 | Data from a `00` or `10` component | Warning, not applied. |
 | Fast stream | Row and history limits keep the window responsive. |
 | Corrupt state file | Start empty. |
+| A component's CSV file is open in another program | Rows are held and retried. A message tells the user. |
 | Two sends before the first reply | Two pending tests. Feedback matches the oldest first. |
 
-## 11. Screens (Phase 3 spec)
+## 12. Screens (Phase 3 spec)
 
 The theme from Phase 1 is reused: light page `#F4F6F8`, white cards, Segoe UI, Consolas for bytes, and the state colours. Each screen shows only what the backend publishes.
 
-### 11.1 Overview (first screen)
+### 12.1 Overview (first screen)
 
 Opens when the app starts. A 2x2 grid with one card per component.
 
@@ -335,15 +420,15 @@ Opens when the app starts. A 2x2 grid with one card per component.
 
 Each card shows: the component, its link code and direction wording, **last time connected**, **tests performed**, and a **summary of the previous test**. A badge marks a component that connected while the user was elsewhere. Clicking a card opens its event screen.
 
-### 11.2 Component (event) screen
+### 12.2 Component (event) screen
 
-Opens when a connection message focuses a component (10.6), or when the user clicks a card.
+Opens when a connection message focuses a component (11.6), or when the user clicks a card.
 
 ```
 +-----------+-------------------------------+--------------------------+
 | little PC | Messages                      | Analysis                 |
 | of this   |  -> To micro  value sent      |  series to plot          |
-| component |  <- To PC     feedback        |  (RPM, BERP, sent, recv) |
+| component |  <- To PC     feedback        |  (RPM, throttle sent)    |
 |           |                               |  latest, min, max, avg   |
 | info:     | Send: [kind] [value] [Send]   |  some info               |
 |  link     | bits shown as you choose      |                          |
@@ -354,19 +439,19 @@ Opens when a connection message focuses a component (10.6), or when the user cli
 ```
 
 - **Left:** the little PC for this component, and its information (link code, last connected, tests).
-- **Middle:** the values sent and the microcontroller's feedback, as a conversation with direction arrows, and the controls to send a value. The bits update as the user changes the selection.
-- **Right:** the analysis panel: a choice of series to plot, plus statistics and some information.
+- **Middle:** the component's **controls**, built from its profile (for the ESC/Motor, a throttle control), with the bits updating as the user changes the value. Below them, the micro's **feedback readings** (for the ESC/Motor: RPM) updating live, and the values sent and feedback received as a conversation with direction arrows. A component with no controls shows "No user controls defined yet".
+- **Right:** the analysis panel: a choice of series to plot (for example Throttle sent against RPM received), plus statistics and some information.
 - **Message strip:** the latest messages in binary with the PDF's colours, an arrow for direction, and a checksum mark.
 - Arrows: green right for to micro, green left for to PC, as in the PDF.
 - A Back control returns to the Overview.
 
 The exact panel layout is to be confirmed when Phase 3 starts.
 
-### 11.3 Raw link view
+### 12.3 Raw link view
 
 The Phase 1 window (status bar, diagram, hex and text log, counters) stays available as a debug view.
 
-## 12. Config additions
+## 13. Config additions
 
 | Setting | Default | Meaning |
 |---|---|---|
@@ -380,8 +465,11 @@ The Phase 1 window (status bar, diagram, hex and text log, counters) stays avail
 | `TEST_HISTORY_MAX` | 200 | Tests kept per component on disk |
 | `MESSAGE_HISTORY_MAX` | 500 | Messages kept per component in memory |
 | `BENCH_STATE_FILE` | `data/bench_state.json` | Where the persistent state is saved |
+| `COMPONENT_DATA_FOLDER` | `data` | Folder for the four component CSV files |
+| `COMPONENT_CSV_FLUSH_S` | 1.0 | How often buffered rows are written to disk |
+| `COMPONENT_CSV_BUFFER_MAX` | 5000 | Rows held in memory when a CSV file cannot be written |
 
-## 13. Testing approach
+## 14. Testing approach
 
 - Every backend file gets a test that runs with **no hardware and no window**.
 - Time-dependent tests use a **fake clock**, so a 2 second timeout is checked instantly.
@@ -389,7 +477,7 @@ The Phase 1 window (status bar, diagram, hex and text log, counters) stays avail
 - `bench_cli.py` is the console proof of the backend.
 - The hardware checks come last: a loopback on the converter channel, then the real microcontroller.
 
-## 14. Locked defaults and open items
+## 15. Locked defaults and open items
 
 | Decision | Value |
 |---|---|
@@ -403,7 +491,9 @@ The Phase 1 window (status bar, diagram, hex and text log, counters) stays avail
 | Sending | Only by user action, only when the link code allows it |
 | Raw message split (raw log) | 50 ms silence gap, rows closed at 512 bytes |
 | Idle / Timeout (raw log) | 1 s / 5 s |
-| Test outcome | Passed when feedback arrives within `REPLY_TIMEOUT_S` |
+| Test outcome | Passed when a feedback kind that the control `expects` arrives within `REPLY_TIMEOUT_S` |
+| Component data | One CSV file per component in `data/`, appended as data arrives |
+| Controls | Defined per component in `components.py`. Only the ESC/Motor's throttle for now. |
 
 **Open items for the project owner** (all inside `protocol.py`; the placeholder in 5.7 stands until decided):
 
@@ -411,8 +501,11 @@ The Phase 1 window (status bar, diagram, hex and text log, counters) stays avail
 2. The width, order and sign of Value.
 3. The checksum algorithm and what it covers.
 4. What the reserved header bits (6 to 8) and information bits (3 to 8) mean.
-5. What BERP stands for (shown as "BERP" until told).
+5. What BERP stands for. It is left out of the monitor until it is known.
 6. Whether the micro sends connection messages by itself or only when asked.
 7. Whether a test passes only on feedback arriving, or also on the feedback value.
 8. Whether a message may name several components in its header.
 9. Whether the ESC/Motor needs a confirmation or a stop button before values are sent.
+10. The throttle's information bit, unit and range.
+11. What other readings the ESC/Motor sends besides RPM.
+12. The controls and readings of the Strobes, GPS and Lidar.
