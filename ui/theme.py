@@ -1,0 +1,162 @@
+"""
+ui/theme.py - Colours, fonts, sizes and spacing for the window
+
+Purpose:
+    The only list of colours, fonts and spacing in the app. Every panel
+    reads from here, so changing the look means editing this file only.
+    Values follow STRUCTURE.md ("Look of the window").
+
+What this file holds:
+    - Window title and sizes (starts 1100 x 720, minimum 960 x 640)
+    - Light palette: white page, pale-blue cards, blue borders, navy text
+    - Blue header band (HEADER_*) and its navigation buttons (NAV_*)
+    - State colours: connected green, disconnected/idle grey, error red,
+      timeout amber, accent blue
+    - PILL_COLORS: pill background and text colour for each connection state
+    - LINK_COLORS: pill colours for a component's link code (00, 01, 10, 11)
+    - COMM_COLORS: text colour for each communication state
+    - DIRECTION_COLORS: one colour per direction (cyan to the PC, violet to
+      the converter), used by the diagram light and the log rows
+    - Button colours: one (normal, hover) pair per button
+    - Diagram colours: box fill, box outline, and the line when resting
+    - Fonts: Segoe UI for labels (ui_font) and Consolas for hex and log
+      text (mono_font); the log table uses the smaller SIZE_LOG
+    - Spacing: 16 px card padding, 12 px gap, 12 px corner radius
+    - mix(): blends two colours, used to fade the moving light
+
+What this file does NOT do:
+    It draws nothing and creates no widgets.
+"""
+
+from models import CommState, ConnectionState, Direction, LinkCode
+
+# ----- window -----
+APPEARANCE_MODE = "light"
+WINDOW_TITLE = "Protocol monitor"
+WINDOW_WIDTH = 1100
+WINDOW_HEIGHT = 720
+WINDOW_MIN_WIDTH = 960
+WINDOW_MIN_HEIGHT = 640
+
+# ----- page and cards -----
+BG = "#FFFFFF"            # white page
+SURFACE = "#F3F7FD"       # cards: a very pale blue
+SURFACE_ALT = "#E9F0FB"   # every second log row
+TABLE_HEAD = "#DCE8F8"    # log column header band
+BORDER = "#C9D9EF"
+BUTTON_HOVER = "#E2ECFA"
+
+# ----- header band and navigation -----
+HEADER_BG = "#1456C8"     # solid blue band at the top of the window
+HEADER_TEXT = "#FFFFFF"
+NAV_ACTIVE = ("#FFFFFF", "#1456C8")      # (background, text) of the open screen
+NAV_IDLE = ("#2F6FDC", "#FFFFFF")        # (background, text) of the others
+NAV_IDLE_HOVER = "#4A84E8"
+
+# ----- text -----
+TEXT = "#0F2747"
+LOG_TEXT = "#000000"      # message log rows
+TEXT_MUTED = "#4F6585"
+TEXT_FAINT = "#8A9BB5"
+
+# ----- state colours -----
+ACCENT = "#1F6FEB"        # primary emphasis
+GREY = "#6B7A90"          # disconnected, idle
+GREEN = "#1F9D55"         # connected
+RED = "#D6453D"           # error
+AMBER = "#C27C0E"         # timeout
+
+# soft backgrounds for the status pill and the coloured boxes
+GREY_SOFT = "#E8EDF4"
+BLUE_SOFT = "#DCE9FD"
+GREEN_SOFT = "#DDF3E6"
+RED_SOFT = "#FBE3E1"
+
+# (background, text) for the connection pill
+PILL_COLORS = {
+    ConnectionState.DISCONNECTED: (GREY_SOFT, GREY),
+    ConnectionState.DETECTED: (BLUE_SOFT, ACCENT),
+    ConnectionState.CONNECTED: (GREEN_SOFT, GREEN),
+    ConnectionState.ERROR: (RED_SOFT, RED),
+}
+
+# text colour for the communication state
+COMM_COLORS = {
+    CommState.IDLE: GREY,
+    CommState.ACTIVE: ACCENT,
+    CommState.TIMEOUT: AMBER,
+}
+
+# (background, text) for a component's link code
+LINK_COLORS = {
+    LinkCode.NONE: (GREY_SOFT, GREY),
+    LinkCode.RECEIVE_ONLY: (BLUE_SOFT, ACCENT),
+    LinkCode.SEND_ONLY: (BLUE_SOFT, ACCENT),
+    LinkCode.BOTH: (GREEN_SOFT, GREEN),
+}
+
+# ----- directions -----
+DIRECTION_COLORS = {
+    Direction.TO_PC: "#0B8FB5",          # teal blue
+    Direction.TO_CONVERTER: "#6B4FD8",   # violet
+    Direction.BOTH: ACCENT,
+}
+
+# ----- buttons: (normal, hover) -----
+BUTTON_TEXT = "#FFFFFF"
+BTN_CLEAR = ("#1F6FEB", "#3B82F2")
+BTN_PAUSE = ("#1F6FEB", "#3B82F2")
+BTN_RESUME = ("#0B4FC4", "#1F63D6")
+BTN_SAVE = ("#1F6FEB", "#3B82F2")
+BTN_SCROLL_ON = ("#0B4FC4", "#1F63D6")
+BTN_SCROLL_OFF = ("#7FA8F0", "#6C98E8")
+
+# ----- diagram -----
+BOX_FILL = "#EAF1FB"
+BOX_OUTLINE = "#9FB8DD"
+LINE_REST = "#9DB3D3"
+LINE_CONNECTED = GREEN
+LINE_ERROR = RED
+
+# ----- fonts -----
+FONT_UI = "Segoe UI"
+FONT_MONO = "Consolas"
+
+SIZE_SMALL = 11
+SIZE_BODY = 13
+SIZE_LARGE = 16
+SIZE_LOG = 11             # the log table is a size smaller than the rest
+
+
+def ui_font(size=SIZE_BODY, bold=False):
+    """Return a label font as a (family, size, weight) tuple."""
+    return (FONT_UI, size, "bold" if bold else "normal")
+
+
+def mono_font(size=SIZE_BODY, bold=False):
+    """Return the fixed-width font used for hex and log text."""
+    return (FONT_MONO, size, "bold" if bold else "normal")
+
+
+def mix(colour_a, colour_b, amount):
+    """Blend two '#RRGGBB' colours.
+
+    Args:
+        colour_a: the colour at amount 0.
+        colour_b: the colour at amount 1.
+        amount: 0.0 to 1.0 (values outside are clamped).
+    """
+    amount = max(0.0, min(1.0, amount))
+    a = [int(colour_a[i:i + 2], 16) for i in (1, 3, 5)]
+    b = [int(colour_b[i:i + 2], 16) for i in (1, 3, 5)]
+    r, g, bl = (round(x + (y - x) * amount) for x, y in zip(a, b))
+    return f"#{r:02X}{g:02X}{bl:02X}"
+
+
+# ----- spacing and shape -----
+PAD = 16              # outside edge of the window
+GAP = 12              # between cards
+CARD_PAD = 16         # inside a card
+CARD_RADIUS = 12
+BUTTON_HEIGHT = 36
+BUTTON_RADIUS = 8

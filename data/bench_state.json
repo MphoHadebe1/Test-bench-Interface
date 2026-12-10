@@ -1,0 +1,59 @@
+{
+ "version": 1,
+ "components": {
+  "STROBES": {
+   "last_connected": null,
+   "tests_total": 0,
+   "tests_passed": 0,
+   "tests_no_reply": 0,
+   "previous_test": null,
+   "tests": []
+  },
+  "GPS": {
+   "last_connected": null,
+   "tests_total": 0,
+   "tests_passed": 0,
+   "tests_no_reply": 0,
+   "previous_test": null,
+   "tests": []
+  },
+  "ESC_MOTOR": {
+   "last_connected": 1796884428.1966372,
+   "tests_total": 1,
+   "tests_passed": 1,
+   "tests_no_reply": 0,
+   "previous_test": {
+    "id": 1,
+    "control_kind": "THROTTLE",
+    "value_sent": 40,
+    "time_sent": 1796801460.539947,
+    "feedback_kind": "RPM",
+    "feedback_value": 1600,
+    "time_replied": 1796801460.6028376,
+    "duration": 0.06289052963256836,
+    "outcome": "PASSED"
+   },
+   "tests": [
+    {
+     "id": 1,
+     "control_kind": "THROTTLE",
+     "value_sent": 40,
+     "time_sent": 1796801460.539947,
+     "feedback_kind": "RPM",
+     "feedback_value": 1600,
+     "time_replied": 1796801460.6028376,
+     "duration": 0.06289052963256836,
+     "outcome": "PASSED"
+    }
+   ]
+  },
+  "LIDAR": {
+   "last_connected": null,
+   "tests_total": 0,
+   "tests_passed": 0,
+   "tests_no_reply": 0,
+   "previous_test": null,
+   "tests": []
+  }
+ }
+}
