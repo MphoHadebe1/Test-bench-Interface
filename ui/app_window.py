@@ -10,7 +10,7 @@ What this file holds:
         header band   the title and two navigation buttons: Overview and
                       Raw link view (the open screen is the white button)
         screens       Overview   the 2x2 component cards (OverviewScreen)
-                      Component  a placeholder (name and Back) until step 3.4
+                      Component  the component's event screen (left panel)
                       Raw link   the Phase 1 monitor, unchanged: status
                                  bar, diagram, message log, controls and
                                  counters (STRUCTURE.md section 12.3)
@@ -41,6 +41,7 @@ import config
 import navigator
 from ui import theme
 from ui.controls import Controls
+from ui.component_screen import ComponentScreen
 from ui.counters import CountersDisplay
 from ui.diagram_panel import DiagramPanel
 from ui.log_table import LogTable
@@ -49,26 +50,6 @@ from ui.status_bar import StatusBar
 
 OVERVIEW, COMPONENT, RAW = "overview", "component", "raw"
 NAV_BUTTONS = ((OVERVIEW, "Overview"), (RAW, "Raw link view"))
-
-
-class _ComponentPlaceholder(ctk.CTkFrame):
-    """The component screen until step 3.4: its name and a Back button."""
-
-    def __init__(self, parent, on_back):
-        super().__init__(parent, fg_color="transparent")
-        ctk.CTkButton(
-            self, text="\u2190 Back", width=100, height=theme.BUTTON_HEIGHT,
-            corner_radius=theme.BUTTON_RADIUS, border_width=0,
-            fg_color=theme.BTN_SAVE[0], hover_color=theme.BTN_SAVE[1],
-            text_color=theme.BUTTON_TEXT, font=theme.ui_font(bold=True),
-            command=on_back).place(x=theme.PAD, y=theme.PAD)
-        self._name = ctk.CTkLabel(
-            self, text_color=theme.TEXT,
-            font=theme.ui_font(theme.SIZE_LARGE + 8, bold=True))
-        self._name.place(relx=0.5, rely=0.5, anchor="center")
-
-    def show_component(self, component):
-        self._name.configure(text=component.value)
 
 
 class AppWindow(ctk.CTk):
@@ -134,13 +115,14 @@ class AppWindow(ctk.CTk):
         raw.rowconfigure(2, weight=1)       # the log takes the spare height
         self._screens = {
             OVERVIEW: OverviewScreen(holder, self._open_component),
-            COMPONENT: _ComponentPlaceholder(holder, self._go_overview),
+            COMPONENT: ComponentScreen(holder, self._go_overview),
             RAW: raw,
         }
         for screen in self._screens.values():
             screen.grid(row=0, column=0, sticky="nsew")
 
         self.overview = self._screens[OVERVIEW]
+        self.component_screen = self._screens[COMPONENT]
         self._build_status_bar(raw)
         self._build_diagram(raw)
         self._build_log(raw)
@@ -175,7 +157,7 @@ class AppWindow(ctk.CTk):
         if selected is None:
             self.show(OVERVIEW)
         else:
-            self._screens[COMPONENT].show_component(selected)
+            self.component_screen.show_component(selected)
             self.show(COMPONENT)
 
     def _on_navigator_event(self, event):
@@ -207,6 +189,7 @@ class AppWindow(ctk.CTk):
             self._handle_event(name, data)
         self.counters.refresh()
         self.overview.refresh(self.runtime.bench.states)
+        self.component_screen.refresh(self.runtime.bench.states)
 
         self.after(config.UI_POLL_MS, self._poll)
 
