@@ -10,12 +10,17 @@ What this file holds:
         header band   the title and two navigation buttons: Overview and
                       Raw link view (the open screen is the white button)
         screens       Overview   the 2x2 component cards (OverviewScreen)
-                      Component  placeholder until step 3.4
+                      Component  a placeholder (name and Back) until step 3.4
                       Raw link   the Phase 1 monitor, unchanged: status
                                  bar, diagram, message log, controls and
                                  counters (STRUCTURE.md section 12.3)
       show(name) raises one screen. The Overview is showing at start. All
       screens stay alive while hidden, so the raw log keeps filling.
+    - Navigation: the window follows runtime.navigator. A card click or
+      Back goes to the navigator, which says which screen shows (manual
+      choice always wins); when it focuses a component by itself, or lights
+      badges, the window follows. While the Raw link view is open an
+      automatic focus does not pull the user away from it.
     - The poll: every UI_POLL_MS, on the UI thread, the window calls
       core.tick() and runtime.process() (which applies what the serial
       threads queued, times out tests and flushes the CSV files), then
@@ -33,6 +38,7 @@ import queue
 import customtkinter as ctk
 
 import config
+import navigator
 from ui import theme
 from ui.controls import Controls
 from ui.counters import CountersDisplay
@@ -45,15 +51,24 @@ OVERVIEW, COMPONENT, RAW = "overview", "component", "raw"
 NAV_BUTTONS = ((OVERVIEW, "Overview"), (RAW, "Raw link view"))
 
 
-class _Placeholder(ctk.CTkFrame):
-    """A screen that a later step builds: one quiet line of text."""
+class _ComponentPlaceholder(ctk.CTkFrame):
+    """The component screen until step 3.4: its name and a Back button."""
 
-    def __init__(self, parent, text):
+    def __init__(self, parent, on_back):
         super().__init__(parent, fg_color="transparent")
-        ctk.CTkLabel(
-            self, text=text, text_color=theme.TEXT_MUTED,
-            font=theme.ui_font(theme.SIZE_LARGE)
-        ).place(relx=0.5, rely=0.5, anchor="center")
+        ctk.CTkButton(
+            self, text="\u2190 Back", width=100, height=theme.BUTTON_HEIGHT,
+            corner_radius=theme.BUTTON_RADIUS, border_width=0,
+            fg_color=theme.BTN_SAVE[0], hover_color=theme.BTN_SAVE[1],
+            text_color=theme.BUTTON_TEXT, font=theme.ui_font(bold=True),
+            command=on_back).place(x=theme.PAD, y=theme.PAD)
+        self._name = ctk.CTkLabel(
+            self, text_color=theme.TEXT,
+            font=theme.ui_font(theme.SIZE_LARGE + 8, bold=True))
+        self._name.place(relx=0.5, rely=0.5, anchor="center")
+
+    def show_component(self, component):
+        self._name.configure(text=component.value)
 
 
 class AppWindow(ctk.CTk):
@@ -84,6 +99,7 @@ class AppWindow(ctk.CTk):
         self._build_header()
         self._build_screens()
         self.show(OVERVIEW)
+        runtime.navigator.subscribe(self._on_navigator_event)
 
         self._poll()
 
@@ -103,7 +119,7 @@ class AppWindow(ctk.CTk):
                 header, text=text, width=120, height=30,
                 corner_radius=theme.BUTTON_RADIUS, border_width=0,
                 font=theme.ui_font(bold=True),
-                command=lambda n=name: self.show(n))
+                command=self._go_overview if name == OVERVIEW else lambda: self.show(RAW))
             button.pack(side="right", padx=(0, 8), pady=10)
             self._nav[name] = button
 
@@ -117,8 +133,8 @@ class AppWindow(ctk.CTk):
         raw.columnconfigure(0, weight=1)
         raw.rowconfigure(2, weight=1)       # the log takes the spare height
         self._screens = {
-            OVERVIEW: OverviewScreen(holder),
-            COMPONENT: _Placeholder(holder, "Component screen: step 3.4"),
+            OVERVIEW: OverviewScreen(holder, self._open_component),
+            COMPONENT: _ComponentPlaceholder(holder, self._go_overview),
             RAW: raw,
         }
         for screen in self._screens.values():
@@ -133,11 +149,43 @@ class AppWindow(ctk.CTk):
     def show(self, name):
         """Raise one screen (OVERVIEW, COMPONENT or RAW) and mark its button."""
         self._screens[name].tkraise()
+        self._current = name
+        marked = OVERVIEW if name == COMPONENT else name   # a component is under Overview
         for key, button in self._nav.items():
-            background, text = theme.NAV_ACTIVE if key == name else theme.NAV_IDLE
+            background, text = theme.NAV_ACTIVE if key == marked else theme.NAV_IDLE
             button.configure(
                 fg_color=background, text_color=text,
-                hover_color=background if key == name else theme.NAV_IDLE_HOVER)
+                hover_color=background if key == marked else theme.NAV_IDLE_HOVER)
+
+    # ----- navigation -----
+
+    def _open_component(self, component):
+        """A card was clicked."""
+        self.runtime.navigator.open_component(component)
+        self._follow_navigator()
+
+    def _go_overview(self):
+        """Back, or the Overview button."""
+        self.runtime.navigator.back()
+        self._follow_navigator()
+
+    def _follow_navigator(self):
+        """Show the screen the navigator says is open."""
+        selected = self.runtime.navigator.selected
+        if selected is None:
+            self.show(OVERVIEW)
+        else:
+            self._screens[COMPONENT].show_component(selected)
+            self.show(COMPONENT)
+
+    def _on_navigator_event(self, event):
+        """The navigator changed screen or badges. UI thread."""
+        if event.kind == navigator.BADGES_CHANGED:
+            self.overview.set_badges(event.data["badges"])
+        elif event.kind == navigator.SCREEN_CHANGED:
+            if self._current == RAW and event.data["reason"] == "automatic":
+                return      # never pull the user away from the raw view
+            self._follow_navigator()
 
     # ----- core events -> UI thread -----
 

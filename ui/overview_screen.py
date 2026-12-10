@@ -11,10 +11,12 @@ What this file holds:
         cards            {Component: ComponentCard}
         refresh(states)  redraws every card from bench.states. Cheap to call
                          every 50 ms: each card skips what did not change.
+        set_badges(set)  lights the cards of the given components and
+                         clears the others
 
 What this file does NOT do:
-    It listens to nothing and holds no state: app_window calls refresh().
-    Clicking a card and the "just connected" badge come in step 3.3.
+    It listens to nothing and holds no state: app_window calls refresh() and
+    set_badges(). A card click is handed to on_open; the navigator decides.
 """
 
 import customtkinter as ctk
@@ -27,14 +29,20 @@ from ui.component_card import ComponentCard
 class OverviewScreen(ctk.CTkFrame):
     """The 2x2 grid of component cards."""
 
-    def __init__(self, parent):
+    def __init__(self, parent, on_open):
+        """Build the grid.
+
+        Args:
+            parent: the frame that holds the screen.
+            on_open: function taking a Component, called when its card is clicked.
+        """
         super().__init__(parent, fg_color="transparent")
         self.cards = {}
         for index, component in enumerate(Component):
             row, column = divmod(index, 2)
             self.rowconfigure(row, weight=1, uniform="row")
             self.columnconfigure(column, weight=1, uniform="column")
-            card = ComponentCard(self, component)
+            card = ComponentCard(self, component, on_click=on_open)
             card.grid(
                 row=row, column=column, sticky="nsew",
                 padx=(theme.PAD, theme.GAP // 2) if column == 0
@@ -46,3 +54,8 @@ class OverviewScreen(ctk.CTkFrame):
         """Redraw every card. states is bench.states ({Component: ComponentState})."""
         for component, card in self.cards.items():
             card.refresh(states[component])
+
+    def set_badges(self, badges):
+        """Light the cards in badges (a set of Components), clear the rest."""
+        for component, card in self.cards.items():
+            card.set_badge(component in badges)

@@ -13,6 +13,10 @@ What this file holds:
         refresh(state)   redraws from a bench_core.ComponentState. Only the
                          widgets whose text changed are touched, so calling
                          it every 50 ms does not flicker.
+        set_badge(on)    lights the card (blue border and a "Just connected"
+                         chip) for a component that connected while the user
+                         was elsewhere.
+        on_click         a click anywhere on the card calls on_click(component)
     - Shown values:
         link pill        the two link bits, coloured by theme.LINK_COLORS
         link words       LinkCode.words, e.g. "No connection"
@@ -21,8 +25,8 @@ What this file holds:
         Previous test    value sent, feedback and outcome, duration
 
 What this file does NOT do:
-    It reads nothing from the bench by itself (the caller passes the state),
-    does not listen for events and does not handle clicks or badges (step 3.3).
+    It reads nothing from the bench by itself (the caller passes the state)
+    and does not listen for events. What a click does is decided by the caller.
 """
 
 import customtkinter as ctk
@@ -33,6 +37,13 @@ from ui import theme
 
 ARROW = "\u2192"
 LABEL_WIDTH = 120
+
+
+def _bind_click(widget, handler):
+    """Call handler() when widget or anything inside it is clicked."""
+    widget.bind("<Button-1>", lambda _event: handler(), add="+")
+    for child in widget.winfo_children():
+        _bind_click(child, handler)
 
 
 def last_connected_text(timestamp):
@@ -62,12 +73,14 @@ def tests_text(state):
 class ComponentCard(ctk.CTkFrame):
     """The card of one component."""
 
-    def __init__(self, parent, component):
+    def __init__(self, parent, component, on_click=None):
         """Build the card showing a component that never connected.
 
         Args:
             parent: the frame that will hold the card (the caller grids it).
             component: the Component this card shows.
+            on_click: function taking the Component, called when the card
+                is clicked. None: the card is not clickable.
         """
         super().__init__(
             parent, fg_color=theme.SURFACE, border_width=1,
@@ -75,6 +88,7 @@ class ComponentCard(ctk.CTkFrame):
         self.component = component
         self.columnconfigure(1, weight=1)
         self._shown = None      # what is on screen, so unchanged text is not redrawn
+        self._badged = False
 
         top = ctk.CTkFrame(self, fg_color="transparent")
         top.grid(row=0, column=0, columnspan=2, sticky="ew",
@@ -84,10 +98,16 @@ class ComponentCard(ctk.CTkFrame):
             top, text=component.value, text_color=theme.TEXT, anchor="w",
             font=theme.ui_font(theme.SIZE_LARGE + 2, bold=True)
         ).grid(row=0, column=0, sticky="w")
+        self._chip = ctk.CTkLabel(
+            top, text="Just connected", corner_radius=12, height=26,
+            fg_color=theme.BLUE_SOFT, text_color=theme.ACCENT,
+            font=theme.ui_font(bold=True))
+        self._chip.grid(row=0, column=1, sticky="e", padx=(0, 8))
+        self._chip.grid_remove()
         self._pill = ctk.CTkLabel(
             top, corner_radius=12, height=26, width=84,
             font=theme.ui_font(bold=True))
-        self._pill.grid(row=0, column=1, sticky="e")
+        self._pill.grid(row=0, column=2, sticky="e")
 
         self._words = ctk.CTkLabel(
             self, anchor="w", font=theme.ui_font(),
@@ -109,6 +129,19 @@ class ComponentCard(ctk.CTkFrame):
             value.grid(row=row, column=1, sticky="nw",
                        padx=(8, theme.CARD_PAD), pady=(3, 3 if row < 4 else theme.CARD_PAD))
             self._values[name] = value
+        if on_click is not None:
+            _bind_click(self, lambda: on_click(component))
+
+    def set_badge(self, on):
+        """Light the card (True) or put it back to normal (False)."""
+        if on == self._badged:
+            return
+        self._badged = on
+        if on:
+            self._chip.grid()
+        else:
+            self._chip.grid_remove()
+        self.configure(border_color=theme.ACCENT if on else theme.BORDER)
 
     def refresh(self, state):
         """Redraw the card from a ComponentState."""
