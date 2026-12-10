@@ -10,7 +10,7 @@ What this file holds:
         header band   the title and two navigation buttons: Overview and
                       Raw link view (the open screen is the white button)
         screens       Overview   the 2x2 component cards (OverviewScreen)
-                      Component  the component's event screen (left panel)
+                      Component  the component's event screen (left and middle panels)
                       Raw link   the Phase 1 monitor, unchanged: status
                                  bar, diagram, message log, controls and
                                  counters (STRUCTURE.md section 12.3)
@@ -115,7 +115,7 @@ class AppWindow(ctk.CTk):
         raw.rowconfigure(2, weight=1)       # the log takes the spare height
         self._screens = {
             OVERVIEW: OverviewScreen(holder, self._open_component),
-            COMPONENT: ComponentScreen(holder, self._go_overview),
+            COMPONENT: ComponentScreen(holder, self._go_overview, self.runtime),
             RAW: raw,
         }
         for screen in self._screens.values():

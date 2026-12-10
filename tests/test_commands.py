@@ -213,6 +213,27 @@ def run():
     check("9. a send the sender refused is not recorded",
           bench.counters.messages_to_micro == 0
           and sent_history(bench, ESC) == [])
+
+    # 9b. link_refusal: the link rules alone, for the screens (step 3.5).
+    for code, allowed in ((0b00, False), (0b01, False), (0b10, True), (0b11, True)):
+        bench, sender, cmd, clock = make(esc=code)
+        reason = cmd.link_refusal(ESC)
+        check(f"9b. link_refusal for ESC/Motor link {code:02b}: "
+              f"{'allowed' if allowed else 'refused with a reason'}",
+              (reason == "") == allowed)
+    bench, sender, cmd, clock = make(esc=0b01)
+    check("9b. the reason names the component and its link bits",
+          "ESC/Motor" in cmd.link_refusal(ESC) and "01" in cmd.link_refusal(ESC))
+    bench, sender, cmd, clock = make(link_connected=False, esc=0b11)
+    check("9b. a link that is not Connected is refused",
+          "not Connected" in cmd.link_refusal(ESC))
+    bench, sender, cmd, clock = make(esc=0b11)
+    check("9b. GPS is at 00 in that bench, so the link refuses it",
+          cmd.link_refusal(Component.GPS) != "")
+    bench, sender, cmd, clock = make(esc=0b01)
+    ok, reason = cmd.send_value(ESC, THROTTLE, 40)
+    check("9b. send_value gives the same reason link_refusal does",
+          not ok and reason == cmd.link_refusal(ESC))
     sender.refuse = ""
     ok, reason = cmd.send_value(ESC, THROTTLE, 40)
     check("9. a refusal with no reason still gets a reason",

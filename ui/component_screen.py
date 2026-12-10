@@ -3,47 +3,81 @@ ui/component_screen.py - One component's event screen
 
 Purpose:
     Opens when a component is focused (a connection message) or clicked on
-    the Overview. Step 3.4 builds the left panel; the middle panel (controls
-    and feedback, step 3.5), the message strip (3.6) and the analysis panel
-    (3.7) are added to the space on its right.
+    the Overview. The left panel holds the component's link, status,
+    controls and feedback (steps 3.4 and 3.5); the middle panel holds the
+    messages. The message strip (3.6) and the analysis panel (3.7) are
+    added later.
 
 What this file holds:
     - ComponentScreen, a frame with:
-        show_component(component)  which component the screen is about
-        refresh(states)            redraws the left panel from bench.states.
-                                   Cheap to call every 50 ms: nothing is
-                                   redrawn unless the state changed.
+        show_component(component)  which component the screen is about; the
+                                   controls and readings are rebuilt from
+                                   that component's profile (components.py)
+        refresh(states)            redraws from bench.states. Cheap to call
+                                   every 50 ms: nothing is redrawn unless
+                                   the state changed.
       and a header with a Back button and the component's name.
-    - The left panel, one card with:
-        the little PC     a PC box and the component's box. The upper
-                          arrow (to micro) is green when the PC may send,
-                          the lower arrow (to PC) when it may receive, grey
-                          otherwise. The component's box turns green once
-                          it is connected.
-        link              the two link bits and the link code in words
-        Last connected    kept when the link is lost
-        Tests performed   total, with passed and no-reply counts
-        Previous test     value sent, feedback and outcome, duration
+    - The left panel, ONE card, top to bottom in four sections:
+        LINK       the little PC (the upper arrow, to micro, is green when
+                   the PC may send; the lower arrow, to PC, when it may
+                   receive; the component's box is green once connected),
+                   the two link bits and the link code in words
+        STATUS     Last connected (kept when the link is lost), Tests
+                   performed (total, passed, no reply) and Previous test
+        CONTROLS   one row per control in the component's profile (for the
+                   ESC/Motor: Throttle), each with a number box, a slider
+                   and a Send button. A component with no controls says
+                   "No user controls defined yet". Under them: the hex and
+                   the bits of the message exactly as Commands.preview()
+                   returns them, and the reason a value cannot be sent.
+                   Send is enabled only when the value is valid AND the link
+                   allows the PC to send (Commands.link_refusal). A refusal
+                   from the backend is written under the bits too.
+        FEEDBACK   one live reading per feedback kind in the profile (for
+                   the ESC/Motor: RPM) and the test line: waiting for
+                   feedback, passed or no reply
+    - The middle panel, one card, MESSAGES: the component's history, sent
+      and received, with a green arrow for the direction (right: to micro,
+      left: to PC). Echoes are grey, a bad checksum is red, data that was
+      not applied is amber.
+    - Pure helpers, tested without a window (tests/test_component_screen.py):
+        parse_value(text)                   the number typed, or the text
+        conversation_parts(entry)           one history entry as text parts
+        result_line(pending, previous)      the test line and its kind
 
 What this file does NOT do:
-    It reads no bench and listens to no events (app_window calls refresh()),
-    sends nothing and decides no navigation: Back is handed to on_back.
+    It listens to no events and keeps no component state: app_window calls
+    refresh(). It builds no bytes and decides no rules: every preview and
+    send goes through runtime.commands and runtime.send, and every limit
+    comes from components.py. Back is handed to on_back.
 """
 
+import re
 import tkinter
 
 import customtkinter as ctk
 
-from models import LinkCode
+import components
+from component_log import format_time
+from models import Direction, LinkCode, TestOutcome
 from ui import theme
 from ui.component_card import last_connected_text, previous_test_text, tests_text
 
-PANEL_WIDTH = 300
+PANEL_WIDTH = 340
 PC_WIDTH = PANEL_WIDTH - 2 * theme.CARD_PAD     # width of the little PC drawing
-PC_HEIGHT = 112
+PC_HEIGHT = 96
 BOX_W, BOX_H = 90, 64
 MARGIN = 2                  # keeps the box outlines inside the canvas
 BOX_TOP = 24
+SHOWN_MESSAGES = 200        # most message lines drawn in the middle panel
+NO_VALUE = "\u2014"         # shown for a reading that has not arrived yet
+ARROW_TO_MICRO = "\u2192"   # green, right (PDF)
+ARROW_TO_PC = "\u2190"      # green, left (PDF)
+
+# Kinds of message line, each one a colour in the Messages box.
+LINE_NORMAL, LINE_ECHO, LINE_WARNING, LINE_BAD = "normal", "echo", "warning", "bad"
+# Kinds of test line.
+TEST_NONE, TEST_PENDING, TEST_PASSED, TEST_NO_REPLY = "none", "pending", "passed", "no_reply"
 
 
 def _box(canvas, x1, y1, x2, y2, fill, outline, text):
@@ -56,6 +90,80 @@ def _box(canvas, x1, y1, x2, y2, fill, outline, text):
     canvas.create_text((x1 + x2) / 2, (y1 + y2) / 2, text=text,
                        fill=theme.TEXT,
                        font=theme.ui_font(theme.SIZE_BODY - 2, bold=True))
+
+
+def parse_value(text):
+    """Return what the user typed as a whole number, or the text unchanged.
+
+    Handing the text on (instead of guessing) lets Commands.preview() say
+    why it cannot be sent: "must be a whole number".
+
+    Args:
+        text: the content of a number box.
+
+    Returns:
+        An int for text such as "40" or " -5 ", otherwise the stripped text.
+    """
+    cleaned = text.strip()
+    if re.fullmatch(r"-?[0-9]+", cleaned):
+        return int(cleaned)
+    return cleaned
+
+
+def conversation_parts(entry):
+    """Split one bench HistoryEntry into the parts of a Messages line.
+
+    Args:
+        entry: a bench_core.HistoryEntry.
+
+    Returns:
+        (time_text, arrow, rest, kind). time_text is the time of day to the
+        millisecond; arrow is ARROW_TO_MICRO, ARROW_TO_PC or a dot when the
+        direction is not known; rest is the direction in words, the message
+        in words and any warning; kind is LINE_BAD (bad checksum),
+        LINE_ECHO, LINE_WARNING (not applied) or LINE_NORMAL.
+    """
+    message = entry.message
+    direction = message.direction if message is not None else None
+    if direction == Direction.TO_CONVERTER:
+        arrow, word = ARROW_TO_MICRO, Direction.TO_CONVERTER.value
+    elif direction == Direction.TO_PC:
+        arrow, word = ARROW_TO_PC, Direction.TO_PC.value
+    else:
+        arrow, word = "\u00b7", ""
+    rest = f"{word:<8} {entry.text}".strip()
+    if entry.warning:
+        rest += f"   ! {entry.warning}"
+    if message is not None and not message.checksum_ok:
+        kind = LINE_BAD
+    elif message is not None and message.echo:
+        kind = LINE_ECHO
+    elif entry.warning:
+        kind = LINE_WARNING
+    else:
+        kind = LINE_NORMAL
+    return format_time(entry.time)[11:], arrow, rest, kind
+
+
+def result_line(pending, previous):
+    """Return the test line for a component and what kind of line it is.
+
+    Args:
+        pending: how many tests are still waiting for feedback.
+        previous: the component's previous finished TestRecord, or None.
+
+    Returns:
+        (text, kind) with kind TEST_PENDING, TEST_PASSED, TEST_NO_REPLY or
+        TEST_NONE.
+    """
+    if pending:
+        text = ("Waiting for feedback..." if pending == 1
+                else f"Waiting for feedback ({pending} tests pending)...")
+        return text, TEST_PENDING
+    if previous is None:
+        return "No test yet", TEST_NONE
+    kind = TEST_PASSED if previous.outcome == TestOutcome.PASSED else TEST_NO_REPLY
+    return previous_test_text(previous), kind
 
 
 def draw_little_pc(canvas, component, link):
@@ -80,24 +188,139 @@ def draw_little_pc(canvas, component, link):
                            font=theme.ui_font(theme.SIZE_SMALL - 1))
 
 
+class ControlRow(ctk.CTkFrame):
+    """One control of a component: label, number box, unit, slider, Send.
+
+    Built from a components.ControlSpec, so no screen code is written per
+    control. It holds no rules: the number box accepts anything typed, and
+    the screen asks Commands.preview() whether it can be sent.
+    """
+
+    def __init__(self, parent, spec, on_change, on_send):
+        """Build the row.
+
+        Args:
+            parent: the frame that holds the row.
+            spec: the components.ControlSpec this row shows.
+            on_change: function taking this row, called when the value changes.
+            on_send: function taking this row, called when Send is pressed.
+        """
+        super().__init__(parent, fg_color="transparent")
+        self.spec = spec
+        self._on_change = on_change
+        self._syncing = False       # stops the box and the slider calling each other
+        self.columnconfigure(0, weight=1)
+
+        title = ctk.CTkFrame(self, fg_color="transparent")
+        title.grid(row=0, column=0, sticky="w")
+        ctk.CTkLabel(
+            title, text=spec.label, text_color=theme.TEXT, anchor="w",
+            font=theme.ui_font(theme.SIZE_BODY + 1, bold=True)
+        ).pack(side="left")
+        ctk.CTkLabel(
+            title, text=f"{spec.minimum} to {spec.maximum} {spec.unit}".rstrip(),
+            text_color=theme.TEXT_FAINT, font=theme.ui_font(theme.SIZE_SMALL)
+        ).pack(side="left", padx=(8, 0))
+
+        self.var = tkinter.StringVar(value=str(spec.default))
+        self.entry = ctk.CTkEntry(
+            self, width=64, height=30, justify="right",
+            textvariable=self.var, font=theme.mono_font(),
+            text_color=theme.TEXT, fg_color=theme.BG, border_color=theme.BORDER)
+        self.entry.grid(row=0, column=1, padx=(8, 4))
+        ctk.CTkLabel(
+            self, text=spec.unit, width=24, anchor="w",
+            text_color=theme.TEXT_MUTED, font=theme.ui_font()
+        ).grid(row=0, column=2)
+
+        steps = max(1, (spec.maximum - spec.minimum) // max(1, spec.step))
+        self.slider = ctk.CTkSlider(
+            self, from_=spec.minimum, to=spec.minimum + steps * max(1, spec.step),
+            number_of_steps=steps, command=self._slider_moved,
+            button_color=theme.ACCENT, button_hover_color=theme.BTN_SAVE[1],
+            progress_color=theme.ACCENT, fg_color=theme.BORDER)
+        self.slider.set(spec.default)
+        self.slider.grid(row=1, column=0, columnspan=2, sticky="ew",
+                         pady=(6, 0), padx=(0, 8))
+
+        self.send_button = ctk.CTkButton(
+            self, text="Send", width=84, height=theme.BUTTON_HEIGHT - 4,
+            corner_radius=theme.BUTTON_RADIUS, border_width=0,
+            font=theme.ui_font(bold=True), text_color=theme.BUTTON_TEXT,
+            text_color_disabled=theme.BUTTON_TEXT,
+            command=lambda: on_send(self))
+        self.send_button.grid(row=1, column=2, columnspan=2, pady=(6, 0))
+        self._enabled = None
+        self.set_send_enabled(False)
+        self.var.trace_add("write", self._box_changed)
+
+    # ----- value -----
+
+    def value(self):
+        """The value as typed: an int, or the text when it is not a number."""
+        return parse_value(self.var.get())
+
+    def _slider_moved(self, position):
+        if self._syncing:
+            return
+        self._syncing = True
+        self.var.set(str(int(round(position))))
+        self._syncing = False
+        self._on_change(self)
+
+    def _box_changed(self, *_):
+        if not self._syncing:
+            self._syncing = True
+            typed = self.value()
+            if isinstance(typed, int):      # only a number the slider can show
+                low, high = self.spec.minimum, self.spec.maximum
+                self.slider.set(min(max(typed, low), high))
+            self._syncing = False
+        self._on_change(self)
+
+    # ----- Send button -----
+
+    def set_send_enabled(self, enabled):
+        """Enable or disable Send (only touches the widget when it changes)."""
+        if enabled == self._enabled:
+            return
+        self._enabled = enabled
+        colours = theme.BTN_SAVE if enabled else (theme.LINE_REST, theme.LINE_REST)
+        self.send_button.configure(
+            state="normal" if enabled else "disabled",
+            fg_color=colours[0], hover_color=colours[1])
+
+
 class ComponentScreen(ctk.CTkFrame):
     """The event screen of one component."""
 
-    def __init__(self, parent, on_back):
+    def __init__(self, parent, on_back, runtime):
         """Build the screen.
 
         Args:
             parent: the frame that holds the screen.
             on_back: function called (no arguments) when Back is pressed.
+            runtime: the BenchRuntime. The screen previews and sends through
+                runtime.commands and runtime.send, and reads the link and
+                the tests from runtime.bench. It never opens a port.
         """
         super().__init__(parent, fg_color="transparent")
+        self._runtime = runtime
         self.component = None
-        self._shown = None      # what is drawn, so unchanged state is not redrawn
-        self.columnconfigure(1, weight=1)
+        self._shown = None          # left panel as drawn, so unchanged state is not redrawn
+        self._shown_middle = None   # middle panel as drawn
+        self._rows = []             # the ControlRow of each control
+        self._active_row = None     # the row whose bits are shown
+        self._readings = {}         # {InfoKind: (value label, time label)}
+        self._send_error = ""       # the last refusal from the backend
+        self._drawn_last = None     # the last history entry drawn in Messages
+        self._drawn_count = 0
+        self.columnconfigure(1, weight=3)
+        self.columnconfigure(2, weight=2)
         self.rowconfigure(1, weight=1)
 
         header = ctk.CTkFrame(self, fg_color="transparent")
-        header.grid(row=0, column=0, columnspan=2, sticky="ew",
+        header.grid(row=0, column=0, columnspan=3, sticky="ew",
                     padx=theme.PAD, pady=(theme.PAD, theme.GAP))
         self.back_button = ctk.CTkButton(
             header, text="\u2190 Back", width=100, height=theme.BUTTON_HEIGHT,
@@ -113,9 +336,11 @@ class ComponentScreen(ctk.CTkFrame):
 
         self._build_left_panel()
 
-        later = self._card(1, (theme.GAP // 2, theme.PAD))
+        self._build_messages_panel()
+
+        later = self._card(2, (theme.GAP // 2, theme.PAD))
         ctk.CTkLabel(
-            later, text="Controls, feedback and analysis: steps 3.5 to 3.7",
+            later, text="Analysis panel: step 3.7",
             text_color=theme.TEXT_MUTED, font=theme.ui_font(theme.SIZE_LARGE)
         ).place(relx=0.5, rely=0.5, anchor="center")
 
@@ -129,19 +354,31 @@ class ComponentScreen(ctk.CTkFrame):
                   pady=(0, theme.PAD))
         return card
 
+    def _section(self, panel, title):
+        """Start a section of the left panel: a thin line and a small heading."""
+        pad = theme.CARD_PAD
+        ctk.CTkFrame(panel, height=1, fg_color=theme.BORDER).pack(
+            fill="x", padx=pad, pady=(6, 0))
+        ctk.CTkLabel(
+            panel, text=title, anchor="w", height=18, text_color=theme.TEXT_FAINT,
+            font=theme.ui_font(theme.SIZE_SMALL, bold=True)
+        ).pack(fill="x", padx=pad, pady=(2, 0))
+
     def _build_left_panel(self):
+        """One card, top to bottom: link, status, controls, feedback."""
         panel = self._card(0, (theme.PAD, theme.GAP // 2))
         panel.configure(width=PANEL_WIDTH)
-        panel.grid_propagate(False)
+        panel.pack_propagate(False)
         pad = theme.CARD_PAD
 
+        # --- link: the little PC, the link bits and the link in words ---
         self._canvas = tkinter.Canvas(
             panel, width=PC_WIDTH, height=PC_HEIGHT, bg=theme.SURFACE,
             highlightthickness=0)
-        self._canvas.grid(row=0, column=0, padx=pad, pady=(pad, 8))
+        self._canvas.pack(padx=pad, pady=(10, 2))
 
         top = ctk.CTkFrame(panel, fg_color="transparent")
-        top.grid(row=1, column=0, sticky="ew", padx=pad, pady=(0, 12))
+        top.pack(fill="x", padx=pad)
         self._pill = ctk.CTkLabel(
             top, corner_radius=12, height=26, width=84,
             font=theme.ui_font(bold=True))
@@ -151,20 +388,158 @@ class ComponentScreen(ctk.CTkFrame):
             anchor="w", justify="left", wraplength=PC_WIDTH - 96)
         self._words.pack(side="left", padx=8)
 
+        # --- status: when it connected and how the tests went ---
+        self._section(panel, "STATUS")
         self._values = {}
-        for row, name in enumerate(
-                ("Last connected", "Tests performed", "Previous test"), start=2):
+        for name in ("Last connected", "Tests performed", "Previous test"):
+            line = ctk.CTkFrame(panel, fg_color="transparent")
+            line.pack(fill="x", padx=pad, pady=(0, 1))
             ctk.CTkLabel(
-                panel, text=name, anchor="w", text_color=theme.TEXT_FAINT,
+                line, text=name, width=108, anchor="w", text_color=theme.TEXT_MUTED,
                 font=theme.ui_font(theme.SIZE_SMALL + 1)
-            ).grid(row=row, column=0, sticky="nw", padx=pad, pady=(4, 0))
+            ).pack(side="left", anchor="n")
             value = ctk.CTkLabel(
-                panel, anchor="w", justify="left", wraplength=PC_WIDTH,
-                text_color=theme.TEXT, font=theme.ui_font())
-            value.grid(row=row, column=0, sticky="nw", padx=pad,
-                       pady=(24, 0))
+                line, anchor="w", justify="left", wraplength=PC_WIDTH - 116,
+                text_color=theme.TEXT, font=theme.ui_font(theme.SIZE_SMALL + 1))
+            value.pack(side="left", fill="x", expand=True)
             self._values[name] = value
-            panel.rowconfigure(row, minsize=60 if name == "Previous test" else 46)
+
+        # --- controls: what the user sends, and the bits that will go out ---
+        self._section(panel, "CONTROLS")
+        self._controls_frame = ctk.CTkFrame(panel, fg_color="transparent")
+        self._controls_frame.pack(fill="x", padx=pad)
+        self._controls_frame.columnconfigure(0, weight=1)
+        self._bits = ctk.CTkLabel(
+            panel, anchor="w", justify="left", text_color=theme.TEXT,
+            font=theme.mono_font(theme.SIZE_SMALL), wraplength=PC_WIDTH)
+        self._bits.pack(fill="x", padx=pad)
+        self._note = ctk.CTkLabel(
+            panel, anchor="w", justify="left", text_color=theme.RED,
+            font=theme.ui_font(theme.SIZE_SMALL + 1), wraplength=PC_WIDTH)
+        self._note_pad = pad        # the note is shown only when it has text
+
+        # --- feedback: what the micro sends back, and the test it answers ---
+        self._section(panel, "FEEDBACK")
+        self._feedback_frame = ctk.CTkFrame(panel, fg_color="transparent")
+        self._feedback_frame.pack(fill="x", padx=pad)
+        self._test_label = ctk.CTkLabel(
+            panel, anchor="w", justify="left", font=theme.ui_font(bold=True),
+            wraplength=PC_WIDTH)
+        self._test_label.pack(fill="x", padx=pad, pady=(2, 10))
+
+    def _build_messages_panel(self):
+        """The middle card: the conversation, sent and received."""
+        panel = self._card(1, (theme.GAP // 2, theme.GAP // 2))
+        panel.columnconfigure(0, weight=1)
+        panel.rowconfigure(1, weight=1)
+        pad = theme.CARD_PAD
+        ctk.CTkLabel(
+            panel, text="MESSAGES", anchor="w", text_color=theme.TEXT_FAINT,
+            font=theme.ui_font(theme.SIZE_SMALL, bold=True)
+        ).grid(row=0, column=0, sticky="w", padx=pad, pady=(pad, 4))
+        self._messages = ctk.CTkTextbox(
+            panel, fg_color=theme.BG, border_width=1, border_color=theme.BORDER,
+            text_color=theme.TEXT, font=theme.mono_font(theme.SIZE_LOG),
+            wrap="none", state="disabled", height=80)
+        self._messages.grid(row=1, column=0, sticky="nsew", padx=pad,
+                            pady=(0, pad))
+        for kind, colour in ((LINE_NORMAL, theme.TEXT), (LINE_ECHO, theme.TEXT_FAINT),
+                             (LINE_WARNING, theme.AMBER), (LINE_BAD, theme.RED),
+                             ("arrow", theme.GREEN), ("time", theme.TEXT_MUTED)):
+            self._messages.tag_config(kind, foreground=colour)
+
+    # ----- controls and feedback: built from the profile -----
+
+    def _rebuild_for_component(self):
+        """Build the controls and the readings of the current component."""
+        for frame in (self._controls_frame, self._feedback_frame):
+            for child in frame.winfo_children():
+                child.destroy()
+        self._rows, self._readings = [], {}
+        self._active_row, self._send_error = None, ""
+
+        specs = components.controls(self.component)
+        if not specs:
+            ctk.CTkLabel(
+                self._controls_frame, text="No user controls defined yet",
+                anchor="w", text_color=theme.TEXT_MUTED, font=theme.ui_font()
+            ).grid(row=0, column=0, sticky="w", pady=4)
+        for index, spec in enumerate(specs):
+            row = ControlRow(self._controls_frame, spec,
+                             self._value_changed, self._send)
+            row.grid(row=index, column=0, sticky="ew", pady=(0, 6))
+            self._rows.append(row)
+        self._active_row = self._rows[0] if self._rows else None
+
+        readings = components.feedback(self.component)
+        if not readings:
+            ctk.CTkLabel(
+                self._feedback_frame, text="No readings defined yet",
+                anchor="w", text_color=theme.TEXT_MUTED, font=theme.ui_font()
+            ).grid(row=0, column=0, sticky="w", pady=4)
+        for index, spec in enumerate(readings):
+            ctk.CTkLabel(
+                self._feedback_frame, text=spec.label, anchor="w",
+                text_color=theme.TEXT_MUTED, font=theme.ui_font()
+            ).grid(row=index, column=0, sticky="w")
+            value = ctk.CTkLabel(
+                self._feedback_frame, anchor="e", text_color=theme.TEXT,
+                font=theme.mono_font(theme.SIZE_LARGE, bold=True))
+            value.grid(row=index, column=1, sticky="e", padx=(16, 0))
+            when = ctk.CTkLabel(
+                self._feedback_frame, anchor="w", text_color=theme.TEXT_FAINT,
+                font=theme.ui_font(theme.SIZE_SMALL))
+            when.grid(row=index, column=2, sticky="w", padx=(12, 0))
+            self._readings[spec.kind] = (value, when, spec)
+
+        self._clear_messages()
+        self._update_preview()
+
+    def _clear_messages(self):
+        self._messages.configure(state="normal")
+        self._messages.delete("1.0", "end")
+        self._messages.configure(state="disabled")
+        self._drawn_last, self._drawn_count = None, 0
+
+    # ----- controls: the user acts -----
+
+    def _value_changed(self, row):
+        """The user changed a value: show its bits and forget an old refusal."""
+        self._active_row = row
+        self._send_error = ""
+        self._update_preview()
+
+    def _send(self, row):
+        """Send was pressed: the backend checks every rule and may refuse."""
+        self._active_row = row
+        ok, reason = self._runtime.send(self.component, row.spec.kind, row.value())
+        self._send_error = "" if ok else reason
+        self._update_preview()
+
+    def _update_preview(self):
+        """Show the bits for the active value, the reason it cannot be sent,
+        and enable Send only for a row whose value and link both allow it."""
+        commands = self._runtime.commands
+        link_problem = commands.link_refusal(self.component)
+        active_note = ""
+        for row in self._rows:
+            built = commands.preview(self.component, row.spec.kind, row.value())
+            row.set_send_enabled(built.ok and not link_problem)
+            if row is self._active_row:
+                if built.ok:
+                    self._bits.configure(text=f"{built.hex_text}\n{built.bits}")
+                else:
+                    self._bits.configure(text="")
+                    active_note = built.reason
+        if not self._rows:
+            self._bits.configure(text="")
+        # The first problem wins: a bad value, then the link, then the backend.
+        note = active_note or (link_problem if self._rows else "") or self._send_error
+        self._note.configure(text=note)
+        if note:
+            self._note.pack(fill="x", padx=self._note_pad, after=self._bits)
+        else:
+            self._note.pack_forget()
 
     # ----- following the bench -----
 
@@ -174,13 +549,16 @@ class ComponentScreen(ctk.CTkFrame):
             return
         self.component = component
         self._shown = None
+        self._shown_middle = None
         self._title.configure(text=component.value)
+        self._rebuild_for_component()
 
     def refresh(self, states):
         """Redraw the left panel from bench.states, if the state changed."""
         if self.component is None:
             return
         state = states[self.component]
+        self._refresh_middle(state)
         shown = (self.component, state.link_code, state.last_connected,
                  state.tests_total, state.tests_passed, state.tests_no_reply,
                  state.previous_test)
@@ -201,3 +579,66 @@ class ComponentScreen(ctk.CTkFrame):
         self._values["Tests performed"].configure(text=tests_text(state))
         self._values["Previous test"].configure(
             text=previous_test_text(state.previous_test))
+
+    def _refresh_middle(self, state):
+        """Redraw the middle panel from one ComponentState, if it changed."""
+        bench = self._runtime.bench
+        pending = len(bench.pending_tests(self.component))
+        history = state.history
+        last = history[-1] if history else None
+        shown = (self.component, bench.link_connected, state.link_code,
+                 tuple(state.latest_time.items()), pending, state.previous_test,
+                 id(last), len(history))
+        if shown == self._shown_middle:
+            return
+        link_changed = (self._shown_middle is None
+                        or self._shown_middle[1:3] != shown[1:3])
+        self._shown_middle = shown
+
+        if link_changed:
+            self._update_preview()      # Send follows the link
+        for kind, (value, when, spec) in self._readings.items():
+            if kind in state.latest:
+                value.configure(text=f"{state.latest[kind]} {spec.unit}".rstrip())
+                when.configure(text=format_time(state.latest_time[kind])[11:])
+            else:
+                value.configure(text=NO_VALUE)
+                when.configure(text="")
+
+        text, kind = result_line(pending, state.previous_test)
+        colour = {TEST_PENDING: theme.ACCENT, TEST_PASSED: theme.GREEN,
+                  TEST_NO_REPLY: theme.AMBER}.get(kind, theme.TEXT_MUTED)
+        self._test_label.configure(text=text, text_color=colour)
+        self._draw_messages(history)
+
+    def _draw_messages(self, history):
+        """Add the history lines that are not drawn yet (or redraw them all)."""
+        entries = list(history)[-SHOWN_MESSAGES:]
+        start = 0
+        if self._drawn_last is not None:
+            for index in range(len(entries) - 1, -1, -1):
+                if entries[index] is self._drawn_last:
+                    start = index + 1
+                    break
+            else:
+                self._clear_messages()      # the last drawn line fell out of the history
+        new = entries[start:]
+        if not new:
+            return
+        box = self._messages
+        at_bottom = box.yview()[1] >= 0.999
+        box.configure(state="normal")
+        self._drawn_count += len(new)
+        for entry in new:
+            when, arrow, rest, kind = conversation_parts(entry)
+            box.insert("end", when + "  ", "time")
+            box.insert("end", arrow + "  ", "arrow")
+            box.insert("end", rest + "\n", kind)
+        extra = self._drawn_count - SHOWN_MESSAGES
+        if extra > 0:                       # keep the box bounded
+            box.delete("1.0", f"{extra + 1}.0")
+            self._drawn_count = SHOWN_MESSAGES
+        box.configure(state="disabled")
+        self._drawn_last = new[-1]
+        if at_bottom:
+            box.see("end")

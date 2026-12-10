@@ -25,6 +25,12 @@ What this file holds:
             nothing, writes nothing and changes no state. It applies the
             profile rules (control, range) and encoding, but not the link
             rules, so the bits can be shown even while Send is disabled.
+        link_refusal(component)
+            Returns "" when the LINK allows the PC to send to this component
+            right now, otherwise the reason. It looks only at the link (is it
+            Connected, and does the component's link code let the PC send).
+            The screens use it to disable Send; send_value uses the same
+            function, so the rule lives in one place.
         send_value(component, kind, value)
             Checks every rule, encodes, sends, and records the sent
             message. Returns (True, "") or (False, reason). The bytes sent
@@ -136,6 +142,28 @@ class Commands:
             bits=" ".join(format(b, "08b") for b in raw),
             message=message)
 
+    # ----- link rules -----
+
+    def link_refusal(self, component) -> str:
+        """Return why the link does not allow a send to this component.
+
+        Looks only at the link, not at the value: the link must be Connected
+        and the component's link code must let the PC send (10 or 11).
+
+        Args:
+            component: a Component.
+
+        Returns:
+            "" when the link allows sending, otherwise the reason.
+        """
+        if not self._bench.link_connected:
+            return "The link is not Connected, so nothing can be sent."
+        code = self._bench.link_code(component)
+        if not code.pc_sends:
+            return (f"{component.value} link is {code.bits} "
+                    f"({code.words}): the PC may not send to it.")
+        return ""
+
     # ----- send -----
 
     def send_value(self, component, kind, value) -> Tuple[bool, str]:
@@ -155,13 +183,9 @@ class Commands:
         if not built.ok:
             return False, built.reason
 
-        if not self._bench.link_connected:
-            return False, "The link is not Connected, so nothing can be sent."
-
-        code = self._bench.link_code(component)
-        if not code.pc_sends:
-            return False, (f"{component.value} link is {code.bits} "
-                           f"({code.words}): the PC may not send to it.")
+        refusal = self.link_refusal(component)
+        if refusal:
+            return False, refusal
 
         ok, reason = self._send_bytes(built.raw)
         if not ok:
