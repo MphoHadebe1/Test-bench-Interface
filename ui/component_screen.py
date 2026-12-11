@@ -5,8 +5,8 @@ Purpose:
     Opens when a component is focused (a connection message) or clicked on
     the Overview. The left panel holds the component's link, status,
     controls and feedback (steps 3.4 and 3.5); the middle panel holds the
-    messages. The message strip (3.6) and the analysis panel (3.7) are
-    added later.
+    messages. Under all three panels runs the message strip (3.6, in
+    ui/message_strip.py). The analysis panel (3.7) is added later.
 
 What this file holds:
     - ComponentScreen, a frame with:
@@ -18,10 +18,11 @@ What this file holds:
                                    the state changed.
       and a header with a Back button and the component's name.
     - The left panel, ONE card, top to bottom in four sections:
-        LINK       the little PC (the upper arrow, to micro, is green when
-                   the PC may send; the lower arrow, to PC, when it may
-                   receive; the component's box is green once connected),
-                   the two link bits and the link code in words
+        LINK       the little PC and the component's icon (the upper arrow,
+                   to micro, is green when the PC may send; the lower
+                   arrow, to PC, when it may receive; the component's box
+                   is green once connected), the two link bits and the
+                   link code in words
         STATUS     Last connected (kept when the link is lost), Tests
                    performed (total, passed, no reply) and Previous test
         CONTROLS   one row per control in the component's profile (for the
@@ -52,6 +53,7 @@ What this file does NOT do:
     comes from components.py. Back is handed to on_back.
 """
 
+import math
 import re
 import tkinter
 
@@ -59,9 +61,10 @@ import customtkinter as ctk
 
 import components
 from component_log import format_time
-from models import Direction, LinkCode, TestOutcome
+from models import Component, Direction, LinkCode, TestOutcome
 from ui import theme
 from ui.component_card import last_connected_text, previous_test_text, tests_text
+from ui.message_strip import MessageStrip
 
 PANEL_WIDTH = 340
 PC_WIDTH = PANEL_WIDTH - 2 * theme.CARD_PAD     # width of the little PC drawing
@@ -80,16 +83,51 @@ LINE_NORMAL, LINE_ECHO, LINE_WARNING, LINE_BAD = "normal", "echo", "warning", "b
 TEST_NONE, TEST_PENDING, TEST_PASSED, TEST_NO_REPLY = "none", "pending", "passed", "no_reply"
 
 
-def _box(canvas, x1, y1, x2, y2, fill, outline, text):
-    """Draw a rounded box with a centred label."""
+def _box(canvas, x1, y1, x2, y2, fill, outline, text=None):
+    """Draw a rounded box, with a centred label when text is given."""
     r = 12
     canvas.create_polygon(
         x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2,
         x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1,
         smooth=True, fill=fill, outline=outline, width=2)
-    canvas.create_text((x1 + x2) / 2, (y1 + y2) / 2, text=text,
-                       fill=theme.TEXT,
-                       font=theme.ui_font(theme.SIZE_BODY - 2, bold=True))
+    if text is not None:
+        canvas.create_text((x1 + x2) / 2, (y1 + y2) / 2, text=text,
+                           fill=theme.TEXT,
+                           font=theme.ui_font(theme.SIZE_BODY - 2, bold=True))
+
+
+def _icon(canvas, component, cx, cy, colour, background):
+    """Draw the icon of a component, about 32 px high, centred on (cx, cy)."""
+    if component == Component.STROBES:          # a flash
+        canvas.create_polygon(
+            cx + 4, cy - 16, cx - 9, cy + 3, cx - 1, cy + 3, cx - 5, cy + 16,
+            cx + 9, cy - 4, cx + 1, cy - 4, fill=colour, outline=colour)
+    elif component == Component.GPS:            # a location pin
+        canvas.create_polygon(cx - 9, cy - 2, cx + 9, cy - 2, cx, cy + 16,
+                              fill=colour, outline=colour)
+        canvas.create_oval(cx - 11, cy - 16, cx + 11, cy + 6,
+                           fill=colour, outline=colour)
+        canvas.create_oval(cx - 4, cy - 9, cx + 4, cy - 1,
+                           fill=background, outline=background)
+    elif component == Component.ESC_MOTOR:      # a cog
+        for step in range(8):
+            angle = step * math.pi / 4
+            canvas.create_line(
+                cx + 9 * math.cos(angle), cy + 9 * math.sin(angle),
+                cx + 15 * math.cos(angle), cy + 15 * math.sin(angle),
+                fill=colour, width=5)
+        canvas.create_oval(cx - 11, cy - 11, cx + 11, cy + 11,
+                           outline=colour, width=4)
+        canvas.create_oval(cx - 3, cy - 3, cx + 3, cy + 3,
+                           fill=colour, outline=colour)
+    else:                                       # Lidar: a sensor sending beams
+        y = cy + 9
+        canvas.create_oval(cx - 4, y - 4, cx + 4, y + 4,
+                           fill=colour, outline=colour)
+        for radius in (11, 18):
+            canvas.create_arc(cx - radius, y - radius, cx + radius, y + radius,
+                              start=35, extent=110, style="arc",
+                              outline=colour, width=3)
 
 
 def parse_value(text):
@@ -173,9 +211,14 @@ def draw_little_pc(canvas, component, link):
     left, right = MARGIN + BOX_W, PC_WIDTH - MARGIN - BOX_W
     _box(canvas, MARGIN, BOX_TOP, left, BOX_TOP + BOX_H,
          theme.BOX_FILL, theme.BOX_OUTLINE, "PC")
-    _box(canvas, right, BOX_TOP, PC_WIDTH - MARGIN, BOX_TOP + BOX_H,
-         theme.GREEN_SOFT if connected else theme.BOX_FILL,
-         theme.GREEN if connected else theme.BOX_OUTLINE, component.value)
+    fill = theme.GREEN_SOFT if connected else theme.BOX_FILL
+    _box(canvas, right, BOX_TOP, PC_WIDTH - MARGIN, BOX_TOP + BOX_H, fill,
+         theme.GREEN if connected else theme.BOX_OUTLINE)
+    middle = (right + PC_WIDTH - MARGIN) / 2
+    _icon(canvas, component, middle, BOX_TOP + 24,
+          theme.GREEN if connected else theme.GREY, fill)
+    canvas.create_text(middle, BOX_TOP + 52, text=component.value,
+                       fill=theme.TEXT, font=theme.ui_font(9, bold=True))
     for y, label_y, text, active, start, end in (
             (BOX_TOP + 22, BOX_TOP + 10, "To micro", link.pc_sends,
              left + 8, right - 8),
@@ -337,6 +380,10 @@ class ComponentScreen(ctk.CTkFrame):
         self._build_left_panel()
 
         self._build_messages_panel()
+
+        self._strip = MessageStrip(self)
+        self._strip.grid(row=2, column=0, columnspan=3, sticky="ew",
+                         padx=theme.PAD, pady=(0, theme.PAD))
 
         later = self._card(2, (theme.GAP // 2, theme.PAD))
         ctk.CTkLabel(
@@ -610,6 +657,7 @@ class ComponentScreen(ctk.CTkFrame):
                   TEST_NO_REPLY: theme.AMBER}.get(kind, theme.TEXT_MUTED)
         self._test_label.configure(text=text, text_color=colour)
         self._draw_messages(history)
+        self._strip.refresh(history)
 
     def _draw_messages(self, history):
         """Add the history lines that are not drawn yet (or redraw them all)."""

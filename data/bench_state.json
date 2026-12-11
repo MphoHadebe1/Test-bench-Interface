@@ -18,19 +18,19 @@
    "tests": []
   },
   "ESC_MOTOR": {
-   "last_connected": 1796893167.7226503,
-   "tests_total": 2,
-   "tests_passed": 2,
+   "last_connected": 1796904399.479881,
+   "tests_total": 3,
+   "tests_passed": 3,
    "tests_no_reply": 0,
    "previous_test": {
-    "id": 2,
+    "id": 3,
     "control_kind": "THROTTLE",
-    "value_sent": 31,
-    "time_sent": 1796892240.4156663,
+    "value_sent": 80,
+    "time_sent": 1796905049.4067183,
     "feedback_kind": "RPM",
-    "feedback_value": 1240,
-    "time_replied": 1796892240.475972,
-    "duration": 0.06030559539794922,
+    "feedback_value": 3200,
+    "time_replied": 1796905049.6645687,
+    "duration": 0.25785040855407715,
     "outcome": "PASSED"
    },
    "tests": [
@@ -54,6 +54,17 @@
      "feedback_value": 1240,
      "time_replied": 1796892240.475972,
      "duration": 0.06030559539794922,
+     "outcome": "PASSED"
+    },
+    {
+     "id": 3,
+     "control_kind": "THROTTLE",
+     "value_sent": 80,
+     "time_sent": 1796905049.4067183,
+     "feedback_kind": "RPM",
+     "feedback_value": 3200,
+     "time_replied": 1796905049.6645687,
+     "duration": 0.25785040855407715,
      "outcome": "PASSED"
     }
    ]

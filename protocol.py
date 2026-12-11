@@ -23,7 +23,7 @@ Strictness: a first byte that is not exactly 0x80 or exactly one component bit
 is INVALID. This keeps encode(decode(frame)) identical to the frame.
 """
 
-from typing import Optional
+from typing import List, Optional, Tuple
 
 from models import Component, Direction, InfoKind, LinkCode, Message, MessageKind
 
@@ -68,6 +68,43 @@ def checksum(payload: bytes) -> int:
     for b in payload:
         result ^= b
     return result
+
+
+def fields(frame: bytes) -> List[Tuple[int, int, int, str]]:
+    """The named bit fields of one whole message, so a screen can colour them.
+
+    Each field is (byte index, first column, end column, name). Columns count
+    from the left of the 8-bit text (column 0 is the most significant bit);
+    end is exclusive. Names, following the PDF:
+        connection message   "connection" (header), then "<component>_link"
+                             for each 2-bit link code of the package
+        data message         the component's header bit ("gps", "esc_motor",
+                             "lidar", "strobes"), then the information bit
+                             ("rpm", "throttle"), "value", "checksum"
+    Component names are the Component member names in lower case.
+
+    Returns an empty list when frame is not one whole message of this format.
+    """
+    frame = bytes(frame)
+    length = frame_length(frame)
+    if length < 0 or len(frame) != length:
+        return []
+    spans = []
+    if frame[0] == HEADER_CONNECTION:
+        spans.append((0, 0, 1, "connection"))
+        for comp, shift in PACKAGE_SHIFT.items():
+            spans.append((1, 6 - shift, 8 - shift, f"{comp.name.lower()}_link"))
+    else:
+        column = 8 - frame[0].bit_length()
+        spans.append((0, column, column + 1, COMPONENT_FROM_HEADER[frame[0]].name.lower()))
+        kind = INFO_FROM_BIT.get(frame[1])
+        if kind is not None:
+            column = 8 - frame[1].bit_length()
+            spans.append((1, column, column + 1, kind.name.lower()))
+        spans.append((2, 0, 8, "value"))
+        spans.append((3, 0, 8, "value"))
+    spans.append((length - 1, 0, 8, "checksum"))
+    return spans
 
 
 def frame_length(buffer: bytes) -> int:

@@ -114,6 +114,27 @@ def main():
     bad = DATA_EXAMPLE[:-1] + b"\x00"
     check("describe: bad checksum is mentioned", "bad checksum" in protocol.describe(protocol.decode(bad)))
 
+    # --- Fields, for colouring a message (step 3.6) ----------------------------
+    conn_fields = protocol.fields(CONNECTION_EXAMPLE)
+    check("fields: a connection message has the header bit, four link codes and the checksum",
+          conn_fields == [(0, 0, 1, "connection"), (1, 0, 2, "strobes_link"),
+                          (1, 2, 4, "gps_link"), (1, 4, 6, "esc_motor_link"),
+                          (1, 6, 8, "lidar_link"), (2, 0, 8, "checksum")])
+    check("fields: a data message has the component bit, the information bit, the value and the checksum",
+          protocol.fields(THROTTLE_40) == [(0, 2, 3, "esc_motor"), (1, 2, 3, "throttle"),
+                                           (2, 0, 8, "value"), (3, 0, 8, "value"),
+                                           (4, 0, 8, "checksum")])
+    check("fields: the RPM information bit is the first column",
+          (1, 0, 1, "rpm") in protocol.fields(DATA_EXAMPLE))
+    check("fields: each component header bit is the column the PDF shows",
+          [protocol.fields(protocol.encode(Message(
+              kind=MessageKind.DATA, component=c, info=InfoKind.RPM, value=1)))[0][1:]
+           for c in (Component.GPS, Component.ESC_MOTOR, Component.LIDAR, Component.STROBES)]
+          == [(1, 2, "gps"), (2, 3, "esc_motor"), (3, 4, "lidar"), (4, 5, "strobes")])
+    check("fields: not a whole message gives an empty list",
+          protocol.fields(b"") == [] and protocol.fields(b"\x80\x04") == []
+          and protocol.fields(b"\x00\x00\x00") == [])
+
     # --- Things that must be refused ------------------------------------------
     too_big = Message(kind=MessageKind.DATA, component=Component.ESC_MOTOR, info=InfoKind.THROTTLE, value=70000)
     check("encode: value too big raises ValueError", raises(protocol.encode, too_big))

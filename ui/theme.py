@@ -7,13 +7,14 @@ Purpose:
     Values follow STRUCTURE.md ("Look of the window").
 
 What this file holds:
-    - Window title and sizes (starts 1100 x 720, minimum 960 x 640)
+    - Window title and sizes (starts 1100 x 800, minimum 960 x 700)
     - Light palette: white page, pale-blue cards, blue borders, navy text
     - Blue header band (HEADER_*) and its navigation buttons (NAV_*)
     - State colours: connected green, disconnected/idle grey, error red,
       timeout amber, accent blue
     - PILL_COLORS: pill background and text colour for each connection state
     - LINK_COLORS: pill colours for a component's link code (00, 01, 10, 11)
+    - FIELD_COLORS: the message strip's field colours, as in the PDF
     - COMM_COLORS: text colour for each communication state
     - DIRECTION_COLORS: one colour per direction (cyan to the PC, violet to
       the converter), used by the diagram light and the log rows
@@ -34,9 +35,9 @@ from models import CommState, ConnectionState, Direction, LinkCode
 APPEARANCE_MODE = "light"
 WINDOW_TITLE = "Protocol monitor"
 WINDOW_WIDTH = 1100
-WINDOW_HEIGHT = 720
+WINDOW_HEIGHT = 800
 WINDOW_MIN_WIDTH = 960
-WINDOW_MIN_HEIGHT = 640
+WINDOW_MIN_HEIGHT = 700
 
 # ----- page and cards -----
 BG = "#FFFFFF"            # white page
@@ -110,6 +111,23 @@ BTN_RESUME = ("#0B4FC4", "#1F63D6")
 BTN_SAVE = ("#1F6FEB", "#3B82F2")
 BTN_SCROLL_ON = ("#0B4FC4", "#1F63D6")
 BTN_SCROLL_OFF = ("#7FA8F0", "#6C98E8")
+
+# ----- message strip: the colours of the fields, as in the PDF -----
+# Keys are the field names protocol.fields() returns. The PDF colours the
+# header bits (connection red, GPS magenta, ESC/Motor green, Lidar cyan,
+# Strobes grey), the package pairs (Strobes red, GPS magenta, ESC/Motor green,
+# Lidar cyan) and the information bits (RPM red). Throttle is amber: the PDF
+# gives it no bit yet. "value" has no colour.
+FIELD_COLORS = {
+    "connection": "#F26B6B",
+    "gps": "#E27AE2", "esc_motor": "#5FD068", "lidar": "#57D8E8", "strobes": "#B4BCC8",
+    "strobes_link": "#F26B6B", "gps_link": "#E27AE2",
+    "esc_motor_link": "#5FD068", "lidar_link": "#57D8E8",
+    "rpm": "#F26B6B", "throttle": "#F5B942",
+}
+FIELD_TEXT = "#000000"               # the bits on a coloured field
+CHECKSUM_FILL = BLUE_SOFT            # the checksum byte, when it is right
+CHECKSUM_BAD_FILL = RED_SOFT         # ...and when it is wrong
 
 # ----- diagram -----
 BOX_FILL = "#EAF1FB"

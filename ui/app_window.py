@@ -6,7 +6,7 @@ Purpose:
     blue header band, and calls the backend every UI_POLL_MS.
 
 What this file holds:
-    - AppWindow, a 1100 x 720 white window titled "Protocol monitor":
+    - AppWindow, a 1100 x 800 white window titled "Protocol monitor":
         header band   the title and two navigation buttons: Overview and
                       Raw link view (the open screen is the white button)
         screens       Overview   the 2x2 component cards (OverviewScreen)
