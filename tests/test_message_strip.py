@@ -1,11 +1,13 @@
 """
-tests/test_message_strip.py - Checks the message strip (step 3.6)
+tests/test_message_strip.py - Checks the message strip (step 3.6; it also holds the conversation)
 
 Purpose:
-    Part A proves strip_parts() of ui/message_strip.py with no window: the
-    bits of a message, the PDF field each bit belongs to, the arrow, the
-    checksum mark, a bad checksum and an echo.
-    Part B builds the real MessageStrip and feeds it history entries. It
+    Part A proves strip_parts() and line_kind() of ui/message_strip.py with
+    no window: the bits of a message, the PDF field each bit belongs to, the
+    arrow and direction, the message in words, the checksum mark, a bad
+    checksum, an echo and a warning with its reason.
+    Part B builds the real MessageStrip and feeds it history entries: lines
+    in order, new lines added once, the cap, clear(). It
     needs a display; with none it says so and skips, and Part A still
     decides pass or fail.
     On Linux without a screen, run it as:  xvfb-run -a python -m tests.test_message_strip
@@ -50,7 +52,8 @@ def entry(info, value, direction, checksum_ok=True, echo=False, warning=None):
         raw = raw[:-1] + bytes([raw[-1] ^ 0xFF])
     message = protocol.decode(raw, direction=direction, time=1000.0)
     message.echo = echo
-    return HistoryEntry(1000.0, message, protocol.describe(message), warning)
+    text = protocol.describe(message) + (" (echo)" if echo else "")
+    return HistoryEntry(1000.0, message, text, warning)
 
 
 def tags_of(parts):
@@ -62,37 +65,54 @@ def part_a():
     text = "".join(piece for piece, _tag in sent)
     check("a sent message shows its bits, byte by byte",
           "00100000 00100000 00000000 00110111 00110111" in text)
-    check("a sent message has a right arrow, a received one a left arrow",
-          (ms.ARROW_TO_MICRO, "arrow") in sent
-          and (ms.ARROW_TO_PC, "arrow") in ms.strip_parts(
-              entry(InfoKind.RPM, 1700, Direction.TO_PC)))
+    check("a sent line has a right arrow and 'To micro', then the message in words",
+          (ms.ARROW_TO_MICRO, "arrow") in sent and "To micro" in text
+          and "ESC/Motor Throttle 55" in text)
+    received = ms.strip_parts(entry(InfoKind.RPM, 1700, Direction.TO_PC))
+    check("a received line has a left arrow and 'To PC'",
+          (ms.ARROW_TO_PC, "arrow") in received
+          and "To PC" in "".join(piece for piece, _tag in received))
+    check("the time of day is shown to the millisecond",
+          len(sent[0][0]) == len("22:13:20.000") and sent[0][1] == "time")
     check("the header bit is coloured as the component (ESC/Motor, third bit)",
           ("1", "esc_motor") in sent)
     check("the information bit is coloured (throttle)", ("1", "throttle") in sent)
-    received = ms.strip_parts(entry(InfoKind.RPM, 1700, Direction.TO_PC))
-    check("the RPM information bit is the first bit, coloured as RPM",
-          received[received.index((ms.ARROW_TO_PC, "arrow")) + 2:][1] == ("1", "rpm")
-          or ("1", "rpm") in received)
+    check("the RPM information bit is coloured as RPM", ("1", "rpm") in received)
     check("the value bytes are tagged value, which has no colour",
           ("00000110", "value") in received and ("10100100", "value") in received
           and "value" not in ms.theme.FIELD_COLORS)
-    check("a good checksum: the byte is tagged checksum, with a green mark",
-          ("00110111", "checksum") in sent and ("  \u2713", "ok") in sent)
+    check("a good checksum: the byte is tagged checksum, with a green check",
+          ("00110111", "checksum") in sent and (f"  {ms.MARK_OK}", "ok") in sent)
+    check("a normal line: the words are in the normal colour",
+          ("  ESC/Motor Throttle 55", ms.LINE_NORMAL) in sent)
 
-    bad = ms.strip_parts(entry(InfoKind.RPM, 1700, Direction.TO_PC, checksum_ok=False))
-    check("a bad checksum: the byte is tagged red and the mark says so",
+    bad = ms.strip_parts(entry(InfoKind.RPM, 1700, Direction.TO_PC, checksum_ok=False,
+                               warning="Bad checksum, not applied"))
+    check("a bad checksum: the byte is red, the mark is a red cross",
           "checksum_bad" in tags_of(bad) and "checksum" not in tags_of(bad)
-          and ("  \u2717 bad checksum", "bad") in bad)
+          and (f"  {ms.MARK_BAD}", ms.LINE_BAD) in bad)
+    check("a bad checksum: the words and the reason are red",
+          ("   ! Bad checksum, not applied", ms.LINE_BAD) in bad)
 
-    echo = ms.strip_parts(entry(InfoKind.THROTTLE, 55, Direction.TO_PC, echo=True))
-    check("an echo is marked as an echo", ("  echo", "echo") in echo)
+    echo = entry(InfoKind.THROTTLE, 55, Direction.TO_PC, echo=True)
+    check("an echo is grey and says so",
+          ms.line_kind(echo) == ms.LINE_ECHO
+          and ("  ESC/Motor Throttle 55 (echo)", ms.LINE_ECHO) in ms.strip_parts(echo))
 
-    skipped = ms.strip_parts(entry(InfoKind.RPM, 1, Direction.TO_PC, warning="not applied"))
-    check("data that was not applied is marked", ("  not applied", "note") in skipped)
+    skipped = entry(InfoKind.RPM, 1, Direction.TO_PC, warning="ESC/Motor sent data while its link is 10, not applied")
+    check("data that was not applied is amber and carries its reason",
+          ms.line_kind(skipped) == ms.LINE_WARNING
+          and ("   ! ESC/Motor sent data while its link is 10, not applied", ms.LINE_WARNING)
+          in ms.strip_parts(skipped))
+    check("a bad checksum wins over an echo or a warning",
+          ms.line_kind(entry(InfoKind.RPM, 1, Direction.TO_PC, checksum_ok=False,
+                             echo=True, warning="x")) == ms.LINE_BAD)
 
     no_bytes = ms.strip_parts(HistoryEntry(1000.0, None, "something happened"))
-    check("an entry with no bytes shows its text instead",
-          ("something happened", "note") in no_bytes)
+    check("an entry with no message still makes a line, with a dot for an arrow",
+          ("\u00b7", "arrow") in no_bytes
+          and ("  something happened", ms.LINE_NORMAL) in no_bytes
+          and ms.MARK_OK not in "".join(piece for piece, _tag in no_bytes))
 
     connection = Message(kind=MessageKind.CONNECTION, raw=bytes([0x80, 0x04, 0x84]),
                          direction=Direction.TO_PC)
@@ -116,16 +136,20 @@ def part_b():
         return
     try:
         strip = ms.MessageStrip(root)
-        strip.pack()
+        strip.pack(fill="both", expand=True)
         history = deque()
-        for number in range(5):
+        for number in range(3):
             history.append(entry(InfoKind.THROTTLE, number, Direction.TO_CONVERTER))
-        history.append(entry(InfoKind.RPM, 1700, Direction.TO_PC, checksum_ok=False))
+        history.append(entry(InfoKind.RPM, 1700, Direction.TO_PC, checksum_ok=False,
+                             warning="Bad checksum, not applied"))
         strip.refresh(history)
         root.update()
-        lines = strip._box.get("1.0", "end").strip().split("\n")
-        check(f"only the newest {ms.STRIP_ROWS} messages are shown, newest last",
-              len(lines) == ms.STRIP_ROWS and "bad checksum" in lines[-1])
+
+        def lines():
+            return strip._box.get("1.0", "end").strip().split("\n")
+
+        check("every message is a line, oldest first, newest last",
+              len(lines()) == 4 and "Throttle 0" in lines()[0] and "Bad checksum" in lines()[-1])
         check("the bad checksum byte is drawn with the red tag",
               len(strip._box.tag_ranges("checksum_bad")) >= 2)
         check("the esc_motor field is drawn with its PDF colour",
@@ -135,9 +159,20 @@ def part_b():
         strip.refresh(history)
         check("refreshing an unchanged history changes nothing",
               strip._box.get("1.0", "end") == before)
+        history.append(entry(InfoKind.THROTTLE, 9, Direction.TO_CONVERTER))
+        strip.refresh(history)
+        check("a new message adds exactly one line", len(lines()) == 5)
+
+        for number in range(ms.SHOWN_MESSAGES + 20):
+            history.append(entry(InfoKind.RPM, number, Direction.TO_PC))
+        strip.refresh(history)
+        check("the strip keeps only the newest SHOWN_MESSAGES lines",
+              len(lines()) == ms.SHOWN_MESSAGES
+              and lines()[-1].endswith(f"RPM {ms.SHOWN_MESSAGES + 19}"))
+        strip.clear()
+        check("clear() empties the strip", strip._box.get("1.0", "end").strip() == "")
         strip.refresh(deque())
-        check("an empty history shows an empty strip",
-              strip._box.get("1.0", "end").strip() == "")
+        check("an empty history shows an empty strip", strip._box.get("1.0", "end").strip() == "")
     finally:
         root.destroy()
 

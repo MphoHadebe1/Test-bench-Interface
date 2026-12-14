@@ -4,9 +4,9 @@ ui/component_screen.py - One component's event screen
 Purpose:
     Opens when a component is focused (a connection message) or clicked on
     the Overview. The left panel holds the component's link, status,
-    controls and feedback (steps 3.4 and 3.5); the middle panel holds the
-    messages. Under all three panels runs the message strip (3.6, in
-    ui/message_strip.py). The analysis panel (3.7) is added later.
+    controls and feedback (steps 3.4 and 3.5); the right panel analyses the series (3.7). Under both runs the message
+    strip (3.6, in ui/message_strip.py): the conversation with the component,
+    in bits and in words, which takes the spare height.
 
 What this file holds:
     - ComponentScreen, a frame with:
@@ -37,14 +37,20 @@ What this file holds:
         FEEDBACK   one live reading per feedback kind in the profile (for
                    the ESC/Motor: RPM) and the test line: waiting for
                    feedback, passed or no reply
-    - The middle panel, one card, MESSAGES: the component's history, sent
-      and received, with a green arrow for the direction (right: to micro,
-      left: to PC). Echoes are grey, a bad checksum is red, data that was
-      not applied is amber.
-    - Pure helpers, tested without a window (tests/test_component_screen.py):
+    - The right panel, AnalysisPanel, ANALYSIS: a check box for each series
+      the component has data for (for the ESC/Motor: Throttle sent, RPM
+      received), a plot of the ticked ones against time, and under it the
+      latest, minimum, maximum, average, count and rate of each, read from
+      bench.series. Each series is drawn on its own scale (the first on the
+      left axis, the second on the right) so a command and its response can
+      share one plot. With no data it shows one quiet sentence instead. The
+      plot is redrawn at most every PLOT_DELAY_MS, however fast data arrives.
+    - Pure helpers, tested without a window (tests/test_component_screen.py
+      and tests/test_analysis_panel.py):
         parse_value(text)                   the number typed, or the text
-        conversation_parts(entry)           one history entry as text parts
         result_line(pending, previous)      the test line and its kind
+        plot_coords(...)                    a series as canvas coordinates
+        stats_text(stats)                   the two statistics lines
 
 What this file does NOT do:
     It listens to no events and keeps no component state: app_window calls
@@ -56,12 +62,13 @@ What this file does NOT do:
 import math
 import re
 import tkinter
+from types import SimpleNamespace
 
 import customtkinter as ctk
 
 import components
 from component_log import format_time
-from models import Component, Direction, LinkCode, TestOutcome
+from models import Component, LinkCode, TestOutcome
 from ui import theme
 from ui.component_card import last_connected_text, previous_test_text, tests_text
 from ui.message_strip import MessageStrip
@@ -72,13 +79,12 @@ PC_HEIGHT = 96
 BOX_W, BOX_H = 90, 64
 MARGIN = 2                  # keeps the box outlines inside the canvas
 BOX_TOP = 24
-SHOWN_MESSAGES = 200        # most message lines drawn in the middle panel
+PANEL_MIN_HEIGHT = 540      # the left panel needs this much; the strip gets the rest
+PLOT_DELAY_MS = 200         # the plot is redrawn at most this often
+PLOT_MARGIN = (46, 8, 46, 22)   # left, top, right, bottom around the plot box
+MARKER_LIMIT = 80           # a series with this many points or fewer also gets dots
 NO_VALUE = "\u2014"         # shown for a reading that has not arrived yet
-ARROW_TO_MICRO = "\u2192"   # green, right (PDF)
-ARROW_TO_PC = "\u2190"      # green, left (PDF)
 
-# Kinds of message line, each one a colour in the Messages box.
-LINE_NORMAL, LINE_ECHO, LINE_WARNING, LINE_BAD = "normal", "echo", "warning", "bad"
 # Kinds of test line.
 TEST_NONE, TEST_PENDING, TEST_PASSED, TEST_NO_REPLY = "none", "pending", "passed", "no_reply"
 
@@ -148,41 +154,6 @@ def parse_value(text):
     return cleaned
 
 
-def conversation_parts(entry):
-    """Split one bench HistoryEntry into the parts of a Messages line.
-
-    Args:
-        entry: a bench_core.HistoryEntry.
-
-    Returns:
-        (time_text, arrow, rest, kind). time_text is the time of day to the
-        millisecond; arrow is ARROW_TO_MICRO, ARROW_TO_PC or a dot when the
-        direction is not known; rest is the direction in words, the message
-        in words and any warning; kind is LINE_BAD (bad checksum),
-        LINE_ECHO, LINE_WARNING (not applied) or LINE_NORMAL.
-    """
-    message = entry.message
-    direction = message.direction if message is not None else None
-    if direction == Direction.TO_CONVERTER:
-        arrow, word = ARROW_TO_MICRO, Direction.TO_CONVERTER.value
-    elif direction == Direction.TO_PC:
-        arrow, word = ARROW_TO_PC, Direction.TO_PC.value
-    else:
-        arrow, word = "\u00b7", ""
-    rest = f"{word:<8} {entry.text}".strip()
-    if entry.warning:
-        rest += f"   ! {entry.warning}"
-    if message is not None and not message.checksum_ok:
-        kind = LINE_BAD
-    elif message is not None and message.echo:
-        kind = LINE_ECHO
-    elif entry.warning:
-        kind = LINE_WARNING
-    else:
-        kind = LINE_NORMAL
-    return format_time(entry.time)[11:], arrow, rest, kind
-
-
 def result_line(pending, previous):
     """Return the test line for a component and what kind of line it is.
 
@@ -202,6 +173,66 @@ def result_line(pending, previous):
         return "No test yet", TEST_NONE
     kind = TEST_PASSED if previous.outcome == TestOutcome.PASSED else TEST_NO_REPLY
     return previous_test_text(previous), kind
+
+
+def number_text(value):
+    """A statistic for display: whole numbers without a decimal point."""
+    if value is None:
+        return NO_VALUE
+    return str(int(value)) if value == int(value) else f"{value:.1f}"
+
+
+def stats_text(stats):
+    """The two statistics lines of a SeriesStats."""
+    rate = NO_VALUE if stats.rate is None else f"{stats.rate:.1f}/s"
+    return (f"latest {number_text(stats.latest)}   min {number_text(stats.minimum)}"
+            f"   max {number_text(stats.maximum)}\n"
+            f"avg {number_text(stats.average)}   count {stats.count}   rate {rate}")
+
+
+def plot_coords(points, t0, t1, low, high, box):
+    """Turn a series into canvas coordinates.
+
+    Args:
+        points: [(time, value)], oldest first.
+        t0, t1: the time range of the x axis.
+        low, high: the value range of the y axis.
+        box: (left, top, right, bottom) pixels of the plot area.
+
+    Returns:
+        A flat list [x1, y1, x2, y2, ...]. A series with more points than
+        the box has pixel columns is cut down to the first, lowest, highest
+        and last point of each column, so a spike is not lost. A zero time
+        or value range puts the points in the middle of the box.
+    """
+    left, top, right, bottom = box
+    x_scale = (right - left) / (t1 - t0) if t1 > t0 else 0.0
+    y_scale = (bottom - top) / (high - low) if high > low else 0.0
+    x_zero = left if x_scale else (left + right) / 2
+    y_zero = bottom if y_scale else (top + bottom) / 2
+    coords, column, bucket = [], None, []
+
+    def flush():
+        if bucket:
+            ys = [y for _x, y in bucket]
+            keep = {0, len(bucket) - 1, ys.index(min(ys)), ys.index(max(ys))}
+            for index in sorted(keep):
+                coords.extend(bucket[index])
+        bucket.clear()
+
+    cut = len(points) > 2 * (right - left)
+    for time, value in points:
+        x = x_zero + (time - t0) * x_scale
+        y = y_zero - (value - low) * y_scale
+        if cut:
+            if int(x) != column:
+                flush()
+                column = int(x)
+            bucket.append((x, y))
+        else:
+            coords.extend((x, y))
+    flush()
+    return coords
 
 
 def draw_little_pc(canvas, component, link):
@@ -334,6 +365,162 @@ class ControlRow(ctk.CTkFrame):
             fg_color=colours[0], hover_color=colours[1])
 
 
+class AnalysisPanel(ctk.CTkFrame):
+    """The right card: choose series, see them plotted, read their statistics."""
+
+    def __init__(self, parent, store):
+        """Build an empty panel.
+
+        Args:
+            parent: the frame that will hold the card (the caller grids it).
+            store: the bench's SeriesStore (bench.series). It is only read.
+        """
+        super().__init__(
+            parent, fg_color=theme.SURFACE, border_width=1,
+            border_color=theme.BORDER, corner_radius=theme.CARD_RADIUS)
+        self._store = store             # (names like _canvas and _draw belong to CTkFrame)
+        self.component = None
+        self._rows = {}         # SeriesKey -> SimpleNamespace(var, box, stats, colour)
+        self._later = None      # the pending redraw (an after id)
+        pad = theme.CARD_PAD
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(2, weight=1)
+        ctk.CTkLabel(
+            self, text="ANALYSIS", anchor="w", text_color=theme.TEXT_FAINT,
+            font=theme.ui_font(theme.SIZE_SMALL, bold=True)
+        ).grid(row=0, column=0, sticky="w", padx=pad, pady=(pad, 4))
+        self._choices = ctk.CTkFrame(self, fg_color="transparent")
+        self._choices.grid(row=1, column=0, sticky="ew", padx=pad)
+        self._plot_canvas = tkinter.Canvas(self, bg=theme.SURFACE, highlightthickness=0,
+                                      height=170)
+        self._plot_canvas.grid(row=2, column=0, sticky="nsew", padx=pad, pady=(6, 0))
+        self._plot_canvas.bind("<Configure>", lambda _e: self._redraw_soon())
+        self._stats = ctk.CTkFrame(self, fg_color="transparent")
+        self._stats.grid(row=3, column=0, sticky="ew", padx=pad, pady=(6, pad))
+        self._stats.columnconfigure(0, weight=1)
+        self._empty = ctk.CTkLabel(
+            self, text="No data yet for this component.\nValues appear here as "
+                       "they are sent or received.",
+            justify="center", text_color=theme.TEXT_MUTED, font=theme.ui_font())
+        self._empty.place(relx=0.5, rely=0.5, anchor="center")
+
+    # ----- following the component -----
+
+    def show_component(self, component):
+        """Start again for another component (nothing ticked, nothing drawn)."""
+        self.component = component
+        for row in self._rows.values():
+            row.box.destroy()
+            row.stats.destroy()
+        self._rows = {}
+        self._redraw()
+
+    def refresh(self):
+        """The component's data may have changed: redraw soon, not at once."""
+        if self._later is None:
+            self._later = self.after(PLOT_DELAY_MS, self._redraw)
+
+    def destroy(self):
+        if self._later is not None:
+            self.after_cancel(self._later)
+            self._later = None
+        super().destroy()
+
+    def _redraw_soon(self):
+        """The window or a check box changed: redraw at the next idle moment."""
+        if self._later is None:
+            self._later = self.after_idle(self._redraw)
+
+    # ----- drawing -----
+
+    def _sync_rows(self, available):
+        """Add a check box and a statistics label for each new series."""
+        for key in available:
+            if key in self._rows:
+                continue
+            colour = theme.PLOT_COLORS[len(self._rows) % len(theme.PLOT_COLORS)]
+            var = tkinter.BooleanVar(value=True)
+            box = ctk.CTkCheckBox(
+                self._choices, text=key.label, variable=var, command=self._redraw_soon,
+                fg_color=colour, hover_color=colour, border_color=colour,
+                text_color=theme.TEXT, font=theme.ui_font(), checkbox_width=18,
+                checkbox_height=18)
+            stats = ctk.CTkLabel(
+                self._stats, anchor="w", justify="left", text_color=colour,
+                font=theme.mono_font(theme.SIZE_LOG))
+            self._rows[key] = SimpleNamespace(var=var, box=box, stats=stats,
+                                              colour=colour)
+        for number, key in enumerate(available):
+            self._rows[key].box.grid(row=number, column=0, sticky="w", pady=1)
+
+    def _redraw(self):
+        """Redraw the choices, the plot and the statistics."""
+        self._later = None
+        if self.component is None:
+            return
+        available = self._store.available_series(self.component)
+        self._sync_rows(available)
+        if not available:
+            for widget in (self._choices, self._plot_canvas, self._stats):
+                widget.grid_remove()
+            self._empty.place(relx=0.5, rely=0.5, anchor="center")
+            return
+        self._empty.place_forget()
+        self._choices.grid()
+        self._plot_canvas.grid()
+        self._stats.grid()
+
+        chosen = [key for key in available if self._rows[key].var.get()]
+        shown = []
+        for number, key in enumerate(available):
+            row = self._rows[key]
+            if key in chosen:
+                points = self._store.series(self.component, key.kind, key.source)
+                stats = self._store.stats(self.component, key.kind, key.source)
+                row.stats.configure(text=f"{key.label}\n{stats_text(stats)}")
+                row.stats.grid(row=number, column=0, sticky="w", pady=(0, 4))
+                shown.append((row, points, stats))
+            else:
+                row.stats.grid_remove()
+        self._draw_series(shown)
+
+    def _draw_series(self, shown):
+        """Draw the chosen series, each on its own scale."""
+        canvas = self._plot_canvas
+        canvas.delete("all")
+        width, height = canvas.winfo_width(), canvas.winfo_height()
+        left, top, right, bottom = PLOT_MARGIN
+        if width < left + right + 40 or height < top + bottom + 40:
+            return                          # not laid out yet: <Configure> redraws
+        box = (left, top, width - right, height - bottom)
+        canvas.create_rectangle(*box, outline=theme.BORDER, fill=theme.BG)
+        if not shown:
+            canvas.create_text(width / 2, height / 2, text="Tick a series to plot it.",
+                               fill=theme.TEXT_MUTED, font=theme.ui_font())
+            return
+        mid = (box[1] + box[3]) / 2
+        canvas.create_line(box[0], mid, box[2], mid, fill=theme.BORDER, dash=(2, 4))
+        t0 = min(points[0][0] for _row, points, _s in shown)
+        t1 = max(points[-1][0] for _row, points, _s in shown)
+        for number, (row, points, stats) in enumerate(shown):
+            coords = plot_coords(points, t0, t1, stats.minimum, stats.maximum, box)
+            if len(coords) >= 4:
+                canvas.create_line(coords, fill=row.colour, width=2, joinstyle="round")
+            if len(points) <= MARKER_LIMIT:
+                for x, y in zip(coords[::2], coords[1::2]):
+                    canvas.create_oval(x - 3, y - 3, x + 3, y + 3,
+                                       fill=row.colour, outline=row.colour)
+            if number < 2:                  # the first series on the left axis, the second on the right
+                x, anchor = (box[0] - 4, "e") if number == 0 else (box[2] + 4, "w")
+                for y, value in ((box[1], stats.maximum), (box[3], stats.minimum)):
+                    canvas.create_text(x, y, text=number_text(value), anchor=anchor,
+                                       fill=row.colour, font=theme.mono_font(theme.SIZE_LOG))
+        canvas.create_text(box[0], box[3] + 4, text="0 s", anchor="nw",
+                           fill=theme.TEXT_MUTED, font=theme.ui_font(theme.SIZE_SMALL))
+        canvas.create_text(box[2], box[3] + 4, text=f"{t1 - t0:.1f} s", anchor="ne",
+                           fill=theme.TEXT_MUTED, font=theme.ui_font(theme.SIZE_SMALL))
+
+
 class ComponentScreen(ctk.CTkFrame):
     """The event screen of one component."""
 
@@ -351,19 +538,17 @@ class ComponentScreen(ctk.CTkFrame):
         self._runtime = runtime
         self.component = None
         self._shown = None          # left panel as drawn, so unchanged state is not redrawn
-        self._shown_middle = None   # middle panel as drawn
+        self._shown_middle = None   # feedback, strip and analysis as drawn
         self._rows = []             # the ControlRow of each control
         self._active_row = None     # the row whose bits are shown
         self._readings = {}         # {InfoKind: (value label, time label)}
         self._send_error = ""       # the last refusal from the backend
-        self._drawn_last = None     # the last history entry drawn in Messages
-        self._drawn_count = 0
-        self.columnconfigure(1, weight=3)
-        self.columnconfigure(2, weight=2)
-        self.rowconfigure(1, weight=1)
+        self.columnconfigure(1, weight=1)
+        self.rowconfigure(1, minsize=PANEL_MIN_HEIGHT)      # panels keep their height
+        self.rowconfigure(2, weight=1)                      # the strip takes the rest
 
         header = ctk.CTkFrame(self, fg_color="transparent")
-        header.grid(row=0, column=0, columnspan=3, sticky="ew",
+        header.grid(row=0, column=0, columnspan=2, sticky="ew",
                     padx=theme.PAD, pady=(theme.PAD, theme.GAP))
         self.back_button = ctk.CTkButton(
             header, text="\u2190 Back", width=100, height=theme.BUTTON_HEIGHT,
@@ -379,17 +564,13 @@ class ComponentScreen(ctk.CTkFrame):
 
         self._build_left_panel()
 
-        self._build_messages_panel()
-
         self._strip = MessageStrip(self)
-        self._strip.grid(row=2, column=0, columnspan=3, sticky="ew",
+        self._strip.grid(row=2, column=0, columnspan=2, sticky="nsew",
                          padx=theme.PAD, pady=(0, theme.PAD))
 
-        later = self._card(2, (theme.GAP // 2, theme.PAD))
-        ctk.CTkLabel(
-            later, text="Analysis panel: step 3.7",
-            text_color=theme.TEXT_MUTED, font=theme.ui_font(theme.SIZE_LARGE)
-        ).place(relx=0.5, rely=0.5, anchor="center")
+        self._analysis = AnalysisPanel(self, runtime.bench.series)
+        self._analysis.grid(row=1, column=1, sticky="nsew",
+                            padx=(theme.GAP // 2, theme.PAD), pady=(0, theme.PAD))
 
     # ----- layout -----
 
@@ -474,27 +655,6 @@ class ComponentScreen(ctk.CTkFrame):
             wraplength=PC_WIDTH)
         self._test_label.pack(fill="x", padx=pad, pady=(2, 10))
 
-    def _build_messages_panel(self):
-        """The middle card: the conversation, sent and received."""
-        panel = self._card(1, (theme.GAP // 2, theme.GAP // 2))
-        panel.columnconfigure(0, weight=1)
-        panel.rowconfigure(1, weight=1)
-        pad = theme.CARD_PAD
-        ctk.CTkLabel(
-            panel, text="MESSAGES", anchor="w", text_color=theme.TEXT_FAINT,
-            font=theme.ui_font(theme.SIZE_SMALL, bold=True)
-        ).grid(row=0, column=0, sticky="w", padx=pad, pady=(pad, 4))
-        self._messages = ctk.CTkTextbox(
-            panel, fg_color=theme.BG, border_width=1, border_color=theme.BORDER,
-            text_color=theme.TEXT, font=theme.mono_font(theme.SIZE_LOG),
-            wrap="none", state="disabled", height=80)
-        self._messages.grid(row=1, column=0, sticky="nsew", padx=pad,
-                            pady=(0, pad))
-        for kind, colour in ((LINE_NORMAL, theme.TEXT), (LINE_ECHO, theme.TEXT_FAINT),
-                             (LINE_WARNING, theme.AMBER), (LINE_BAD, theme.RED),
-                             ("arrow", theme.GREEN), ("time", theme.TEXT_MUTED)):
-            self._messages.tag_config(kind, foreground=colour)
-
     # ----- controls and feedback: built from the profile -----
 
     def _rebuild_for_component(self):
@@ -539,14 +699,8 @@ class ComponentScreen(ctk.CTkFrame):
             when.grid(row=index, column=2, sticky="w", padx=(12, 0))
             self._readings[spec.kind] = (value, when, spec)
 
-        self._clear_messages()
+        self._strip.clear()
         self._update_preview()
-
-    def _clear_messages(self):
-        self._messages.configure(state="normal")
-        self._messages.delete("1.0", "end")
-        self._messages.configure(state="disabled")
-        self._drawn_last, self._drawn_count = None, 0
 
     # ----- controls: the user acts -----
 
@@ -599,6 +753,7 @@ class ComponentScreen(ctk.CTkFrame):
         self._shown_middle = None
         self._title.configure(text=component.value)
         self._rebuild_for_component()
+        self._analysis.show_component(component)
 
     def refresh(self, states):
         """Redraw the left panel from bench.states, if the state changed."""
@@ -656,37 +811,5 @@ class ComponentScreen(ctk.CTkFrame):
         colour = {TEST_PENDING: theme.ACCENT, TEST_PASSED: theme.GREEN,
                   TEST_NO_REPLY: theme.AMBER}.get(kind, theme.TEXT_MUTED)
         self._test_label.configure(text=text, text_color=colour)
-        self._draw_messages(history)
         self._strip.refresh(history)
-
-    def _draw_messages(self, history):
-        """Add the history lines that are not drawn yet (or redraw them all)."""
-        entries = list(history)[-SHOWN_MESSAGES:]
-        start = 0
-        if self._drawn_last is not None:
-            for index in range(len(entries) - 1, -1, -1):
-                if entries[index] is self._drawn_last:
-                    start = index + 1
-                    break
-            else:
-                self._clear_messages()      # the last drawn line fell out of the history
-        new = entries[start:]
-        if not new:
-            return
-        box = self._messages
-        at_bottom = box.yview()[1] >= 0.999
-        box.configure(state="normal")
-        self._drawn_count += len(new)
-        for entry in new:
-            when, arrow, rest, kind = conversation_parts(entry)
-            box.insert("end", when + "  ", "time")
-            box.insert("end", arrow + "  ", "arrow")
-            box.insert("end", rest + "\n", kind)
-        extra = self._drawn_count - SHOWN_MESSAGES
-        if extra > 0:                       # keep the box bounded
-            box.delete("1.0", f"{extra + 1}.0")
-            self._drawn_count = SHOWN_MESSAGES
-        box.configure(state="disabled")
-        self._drawn_last = new[-1]
-        if at_bottom:
-            box.see("end")
+        self._analysis.refresh()

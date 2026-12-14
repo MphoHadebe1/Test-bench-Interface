@@ -7,7 +7,7 @@ Purpose:
     Values follow STRUCTURE.md ("Look of the window").
 
 What this file holds:
-    - Window title and sizes (starts 1100 x 800, minimum 960 x 700)
+    - Window title and sizes (starts 1100 x 840, minimum 960 x 780)
     - Light palette: white page, pale-blue cards, blue borders, navy text
     - Blue header band (HEADER_*) and its navigation buttons (NAV_*)
     - State colours: connected green, disconnected/idle grey, error red,
@@ -15,6 +15,7 @@ What this file holds:
     - PILL_COLORS: pill background and text colour for each connection state
     - LINK_COLORS: pill colours for a component's link code (00, 01, 10, 11)
     - FIELD_COLORS: the message strip's field colours, as in the PDF
+    - PLOT_COLORS: the colours of the analysis plot's series
     - COMM_COLORS: text colour for each communication state
     - DIRECTION_COLORS: one colour per direction (cyan to the PC, violet to
       the converter), used by the diagram light and the log rows
@@ -35,9 +36,9 @@ from models import CommState, ConnectionState, Direction, LinkCode
 APPEARANCE_MODE = "light"
 WINDOW_TITLE = "Protocol monitor"
 WINDOW_WIDTH = 1100
-WINDOW_HEIGHT = 800
+WINDOW_HEIGHT = 840
 WINDOW_MIN_WIDTH = 960
-WINDOW_MIN_HEIGHT = 700
+WINDOW_MIN_HEIGHT = 780
 
 # ----- page and cards -----
 BG = "#FFFFFF"            # white page
@@ -128,6 +129,9 @@ FIELD_COLORS = {
 FIELD_TEXT = "#000000"               # the bits on a coloured field
 CHECKSUM_FILL = BLUE_SOFT            # the checksum byte, when it is right
 CHECKSUM_BAD_FILL = RED_SOFT         # ...and when it is wrong
+
+# ----- analysis plot: one colour per series, in order of first appearance -----
+PLOT_COLORS = ("#1F6FEB", "#E8890C", "#1F9D55", "#8A4FD6")
 
 # ----- diagram -----
 BOX_FILL = "#EAF1FB"

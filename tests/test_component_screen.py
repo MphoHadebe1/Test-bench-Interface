@@ -1,10 +1,10 @@
 """
-tests/test_component_screen.py - Checks the middle panel of the component screen (step 3.5)
+tests/test_component_screen.py - Checks the controls and feedback of the component screen (step 3.5)
 
 Purpose:
     Part A proves the pure helpers of ui/component_screen.py with no window:
-    how a typed value is read, how a history entry becomes a Messages line,
-    and how the test line reads.
+    how a typed value is read, and how the test line reads. (How a history entry becomes a strip line is
+    checked in tests/test_message_strip.py.)
     Part B builds the real screen against a real BenchRuntime (no port, a fake
     sender) and drives it like a user: it types values, presses Send, and feeds
     in the micro's replies. It needs a display; with none (a server without a
@@ -33,6 +33,7 @@ from bench_core import HistoryEntry  # noqa: E402
 from models import (Component, Direction, InfoKind, Message,  # noqa: E402
                     MessageKind, TestOutcome, TestRecord)
 from ui import component_screen as cs  # noqa: E402
+from ui import message_strip as ms  # noqa: E402
 
 ESC = Component.ESC_MOTOR
 THROTTLE_40_HEX = "20 20 00 28 28"
@@ -62,7 +63,7 @@ def rpm(value):
 
 
 def box_text(screen):
-    return screen._messages.get("1.0", "end")
+    return screen._strip._box.get("1.0", "end")
 
 
 # ----- part A: pure helpers -----
@@ -77,44 +78,6 @@ def part_a():
           cs.parse_value("4_0") == "4_0")
     check("A1. empty and words stay text",
           cs.parse_value("") == "" and cs.parse_value("abc") == "abc")
-
-    sent = protocol.decode(bytes.fromhex("2020002828"),
-                           direction=Direction.TO_CONVERTER, time=1_700_000_000.0)
-    when, arrow, rest, kind = cs.conversation_parts(
-        HistoryEntry(1_700_000_000.0, sent, protocol.describe(sent)))
-    check("A2. a sent message has the right arrow", arrow == cs.ARROW_TO_MICRO)
-    check("A2. it names the direction and the message",
-          "To micro" in rest and "ESC/Motor Throttle 40" in rest)
-    check("A2. it is a normal line, with a time of day to the millisecond",
-          kind == cs.LINE_NORMAL and len(when) == len("22:13:20.000"))
-
-    got = protocol.decode(bytes([0x20, 0x80, 0x06, 0xA4, 0x20 ^ 0x80 ^ 0x06 ^ 0xA4]),
-                          direction=Direction.TO_PC, time=0.0)
-    _, arrow, rest, kind = cs.conversation_parts(
-        HistoryEntry(0.0, got, protocol.describe(got)))
-    check("A2. a received message has the left arrow", arrow == cs.ARROW_TO_PC)
-    check("A2. it reads 'To PC ... RPM 1700'", "To PC" in rest and "RPM 1700" in rest)
-
-    bad = protocol.decode(bytes([0x20, 0x80, 0x06, 0xA4, 0x00]),
-                          direction=Direction.TO_PC, time=0.0)
-    _, _, rest, kind = cs.conversation_parts(
-        HistoryEntry(0.0, bad, protocol.describe(bad), "Bad checksum, not applied"))
-    check("A2. a bad checksum is a red line that carries its warning",
-          kind == cs.LINE_BAD and "Bad checksum" in rest)
-
-    echo = protocol.decode(bytes.fromhex("2020002828"),
-                           direction=Direction.TO_PC, time=0.0)
-    echo.echo = True
-    _, _, _, kind = cs.conversation_parts(HistoryEntry(0.0, echo, "x (echo)"))
-    check("A2. an echo is its own kind", kind == cs.LINE_ECHO)
-
-    _, _, rest, kind = cs.conversation_parts(
-        HistoryEntry(0.0, got, "GPS RPM 1", "GPS sent data while its link is 00, not applied"))
-    check("A2. data that was not applied is an amber warning line",
-          kind == cs.LINE_WARNING and "not applied" in rest)
-
-    _, arrow, _, _ = cs.conversation_parts(HistoryEntry(0.0, None, "note"))
-    check("A2. an entry with no message still makes a line", arrow == "\u00b7")
 
     text, kind = cs.result_line(0, None)
     check("A3. no test yet", text == "No test yet" and kind == cs.TEST_NONE)
@@ -210,8 +173,8 @@ def part_b():
         row.send_button.invoke()
         redraw()
         check("B5. exactly the previewed bytes were written", written == [preview.raw])
-        check("B5. the Messages box shows a green-arrow To micro line",
-              cs.ARROW_TO_MICRO in box_text(screen) and "To micro" in box_text(screen)
+        check("B5. the message strip shows a green-arrow To micro line",
+              ms.ARROW_TO_MICRO in box_text(screen) and "To micro" in box_text(screen)
               and "ESC/Motor Throttle 40" in box_text(screen))
         check("B5. the test line says it is waiting", "Waiting" in label(screen._test_label))
 
@@ -220,7 +183,7 @@ def part_b():
         redraw()
         check("B6. the RPM reading updates", label(screen._readings[InfoKind.RPM][0]) == "1600 rpm")
         check("B6. a To PC line with the left arrow is added",
-              cs.ARROW_TO_PC in box_text(screen) and "RPM 1600" in box_text(screen))
+              ms.ARROW_TO_PC in box_text(screen) and "RPM 1600" in box_text(screen))
         check("B6. the test line says Passed", "Passed" in label(screen._test_label))
         check("B6. each message is drawn once: two lines so far",
               len(box_text(screen).strip().split("\n")) == 2)
@@ -289,14 +252,14 @@ def part_b():
               "RPM 7   ! ESC/Motor sent data while its link is 10, not applied" in box_text(screen))
         check("B13. and the RPM reading did not change", label(screen._readings[InfoKind.RPM][0]) == "1600 rpm")
         bench.receive(conn(esc=0b11))
-        for value in range(cs.SHOWN_MESSAGES + 50):
+        for value in range(ms.SHOWN_MESSAGES + 50):
             bench.receive(rpm(value))
         redraw()
         lines = box_text(screen).strip().split("\n")
-        check("B13. the Messages box keeps exactly SHOWN_MESSAGES lines",
-              len(lines) == cs.SHOWN_MESSAGES)
+        check("B13. the message strip keeps exactly SHOWN_MESSAGES lines",
+              len(lines) == ms.SHOWN_MESSAGES)
         check("B13. the newest line is the last one",
-              lines[-1].endswith(f"RPM {cs.SHOWN_MESSAGES + 49}"))
+              lines[-1].endswith(f"RPM {ms.SHOWN_MESSAGES + 49}"))
 
         runtime.close()
     root.destroy()
