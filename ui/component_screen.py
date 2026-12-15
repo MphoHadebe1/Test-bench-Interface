@@ -59,81 +59,40 @@ What this file does NOT do:
     comes from components.py. Back is handed to on_back.
 """
 
-import math
 import re
 import tkinter
 from types import SimpleNamespace
 
 import customtkinter as ctk
+import matplotlib
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+from matplotlib.figure import Figure
 
 import components
 from component_log import format_time
-from models import Component, LinkCode, TestOutcome
-from ui import theme
+from models import Direction, LinkCode, MessageKind, TestOutcome
+from ui import render, theme
 from ui.component_card import last_connected_text, previous_test_text, tests_text
 from ui.message_strip import MessageStrip
 
-PANEL_WIDTH = 340
-PC_WIDTH = PANEL_WIDTH - 2 * theme.CARD_PAD     # width of the little PC drawing
-PC_HEIGHT = 96
-BOX_W, BOX_H = 90, 64
-MARGIN = 2                  # keeps the box outlines inside the canvas
-BOX_TOP = 24
-PANEL_MIN_HEIGHT = 540      # the left panel needs this much; the strip gets the rest
+LEFT_WIDTH = 340            # the link and status column
+MID_WIDTH = 380             # the controls and feedback column
+PC_WIDTH = LEFT_WIDTH - 2 * theme.CARD_PAD      # width of the little PC drawing
+PC_HEIGHT = 100
+SPARK_POINTS = 60           # values in the feedback trend line
+SPARK_HEIGHT = 56
+SPARK_WIDTH = MID_WIDTH - 2 * theme.CARD_PAD    # the trend line fills the card
+PANEL_MIN_HEIGHT = 520      # the panels need this much; the strip gets the rest
 PLOT_DELAY_MS = 200         # the plot is redrawn at most this often
-PLOT_MARGIN = (46, 8, 46, 22)   # left, top, right, bottom around the plot box
 MARKER_LIMIT = 80           # a series with this many points or fewer also gets dots
 NO_VALUE = "\u2014"         # shown for a reading that has not arrived yet
 
+# The plot uses Segoe UI where it exists, else a font matplotlib ships with.
+matplotlib.rcParams.update({"font.family": "sans-serif", "axes.unicode_minus": False,
+                            "font.sans-serif": ["Segoe UI", "Inter", "DejaVu Sans"]})
+
 # Kinds of test line.
 TEST_NONE, TEST_PENDING, TEST_PASSED, TEST_NO_REPLY = "none", "pending", "passed", "no_reply"
-
-
-def _box(canvas, x1, y1, x2, y2, fill, outline, text=None):
-    """Draw a rounded box, with a centred label when text is given."""
-    r = 12
-    canvas.create_polygon(
-        x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2,
-        x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1,
-        smooth=True, fill=fill, outline=outline, width=2)
-    if text is not None:
-        canvas.create_text((x1 + x2) / 2, (y1 + y2) / 2, text=text,
-                           fill=theme.TEXT,
-                           font=theme.ui_font(theme.SIZE_BODY - 2, bold=True))
-
-
-def _icon(canvas, component, cx, cy, colour, background):
-    """Draw the icon of a component, about 32 px high, centred on (cx, cy)."""
-    if component == Component.STROBES:          # a flash
-        canvas.create_polygon(
-            cx + 4, cy - 16, cx - 9, cy + 3, cx - 1, cy + 3, cx - 5, cy + 16,
-            cx + 9, cy - 4, cx + 1, cy - 4, fill=colour, outline=colour)
-    elif component == Component.GPS:            # a location pin
-        canvas.create_polygon(cx - 9, cy - 2, cx + 9, cy - 2, cx, cy + 16,
-                              fill=colour, outline=colour)
-        canvas.create_oval(cx - 11, cy - 16, cx + 11, cy + 6,
-                           fill=colour, outline=colour)
-        canvas.create_oval(cx - 4, cy - 9, cx + 4, cy - 1,
-                           fill=background, outline=background)
-    elif component == Component.ESC_MOTOR:      # a cog
-        for step in range(8):
-            angle = step * math.pi / 4
-            canvas.create_line(
-                cx + 9 * math.cos(angle), cy + 9 * math.sin(angle),
-                cx + 15 * math.cos(angle), cy + 15 * math.sin(angle),
-                fill=colour, width=5)
-        canvas.create_oval(cx - 11, cy - 11, cx + 11, cy + 11,
-                           outline=colour, width=4)
-        canvas.create_oval(cx - 3, cy - 3, cx + 3, cy + 3,
-                           fill=colour, outline=colour)
-    else:                                       # Lidar: a sensor sending beams
-        y = cy + 9
-        canvas.create_oval(cx - 4, y - 4, cx + 4, y + 4,
-                           fill=colour, outline=colour)
-        for radius in (11, 18):
-            canvas.create_arc(cx - radius, y - radius, cx + radius, y + radius,
-                              start=35, extent=110, style="arc",
-                              outline=colour, width=3)
 
 
 def parse_value(text):
@@ -235,31 +194,48 @@ def plot_coords(points, t0, t1, low, high, box):
     return coords
 
 
-def draw_little_pc(canvas, component, link):
-    """Redraw the little PC for a component with a given LinkCode."""
-    canvas.delete("all")
-    connected = link != LinkCode.NONE
-    left, right = MARGIN + BOX_W, PC_WIDTH - MARGIN - BOX_W
-    _box(canvas, MARGIN, BOX_TOP, left, BOX_TOP + BOX_H,
-         theme.BOX_FILL, theme.BOX_OUTLINE, "PC")
-    fill = theme.GREEN_SOFT if connected else theme.BOX_FILL
-    _box(canvas, right, BOX_TOP, PC_WIDTH - MARGIN, BOX_TOP + BOX_H, fill,
-         theme.GREEN if connected else theme.BOX_OUTLINE)
-    middle = (right + PC_WIDTH - MARGIN) / 2
-    _icon(canvas, component, middle, BOX_TOP + 24,
-          theme.GREEN if connected else theme.GREY, fill)
-    canvas.create_text(middle, BOX_TOP + 52, text=component.value,
-                       fill=theme.TEXT, font=theme.ui_font(9, bold=True))
-    for y, label_y, text, active, start, end in (
-            (BOX_TOP + 22, BOX_TOP + 10, "To micro", link.pc_sends,
-             left + 8, right - 8),
-            (BOX_TOP + 46, BOX_TOP + 58, "To PC", link.pc_receives,
-             right - 8, left + 8)):
-        colour = theme.GREEN if active else theme.LINE_REST
-        canvas.create_line(start, y, end, y, fill=colour, width=3,
-                           arrow=tkinter.LAST, arrowshape=(10, 12, 5))
-        canvas.create_text(PC_WIDTH / 2, label_y, text=text, fill=colour,
-                           font=theme.ui_font(theme.SIZE_SMALL - 1))
+def spark_points(history, kind):
+    """The newest received, applied values of one kind as (time, value), oldest first."""
+    points = []
+    for entry in reversed(history):
+        message = entry.message
+        if (message is not None and message.kind == MessageKind.DATA
+                and message.info == kind and message.direction == Direction.TO_PC
+                and message.checksum_ok and not message.echo and not entry.warning):
+            points.append((entry.time, message.value))
+            if len(points) == SPARK_POINTS:
+                break
+    points.reverse()
+    return points
+
+
+def spark_coords(points):
+    """Canvas coordinates of (time, value) points for the trend line picture."""
+    if not points:
+        return []
+    values = [value for _time, value in points]
+    return plot_coords(points, points[0][0], points[-1][0], min(values), max(values),
+                       (6, 8, SPARK_WIDTH - 6, SPARK_HEIGHT - 8))
+
+
+def section_card(parent, title):
+    """A bordered card with a bold title.
+
+    Returns (card, body): grid the card where it belongs and pack the
+    contents into body.
+    """
+    pad = theme.CARD_PAD
+    card = ctk.CTkFrame(parent, fg_color=theme.SURFACE, border_width=1,
+                        border_color=theme.BORDER, corner_radius=theme.CARD_RADIUS)
+    card.columnconfigure(0, weight=1)
+    card.rowconfigure(1, weight=1)
+    head = ctk.CTkFrame(card, fg_color="transparent")
+    head.grid(row=0, column=0, sticky="ew", padx=pad, pady=(pad - 4, 8))
+    ctk.CTkLabel(head, text=title, text_color=theme.TEXT,
+                 font=theme.ui_font(theme.SIZE_BODY + 2, bold=True)).pack(side="left")
+    body = ctk.CTkFrame(card, fg_color="transparent")
+    body.grid(row=1, column=0, sticky="nsew", padx=pad, pady=(0, pad))
+    return card, body
 
 
 class ControlRow(ctk.CTkFrame):
@@ -391,17 +367,20 @@ class AnalysisPanel(ctk.CTkFrame):
         ).grid(row=0, column=0, sticky="w", padx=pad, pady=(pad, 4))
         self._choices = ctk.CTkFrame(self, fg_color="transparent")
         self._choices.grid(row=1, column=0, sticky="ew", padx=pad)
-        self._plot_canvas = tkinter.Canvas(self, bg=theme.SURFACE, highlightthickness=0,
-                                      height=170)
-        self._plot_canvas.grid(row=2, column=0, sticky="nsew", padx=pad, pady=(6, 0))
-        self._plot_canvas.bind("<Configure>", lambda _e: self._redraw_soon())
+        self._figure = Figure(dpi=self.winfo_fpixels("1i"), facecolor=theme.SURFACE,
+                              layout="constrained")
+        self._plot = FigureCanvasTkAgg(self._figure, master=self)
+        self._plot_widget = self._plot.get_tk_widget()
+        self._plot_widget.configure(bg=theme.SURFACE, highlightthickness=0, height=170)
+        self._plot_widget.grid(row=2, column=0, sticky="nsew", padx=pad, pady=(6, 0))
         self._stats = ctk.CTkFrame(self, fg_color="transparent")
         self._stats.grid(row=3, column=0, sticky="ew", padx=pad, pady=(6, pad))
         self._stats.columnconfigure(0, weight=1)
         self._empty = ctk.CTkLabel(
             self, text="No data yet for this component.\nValues appear here as "
                        "they are sent or received.",
-            justify="center", text_color=theme.TEXT_MUTED, font=theme.ui_font())
+            justify="center", text_color=theme.TEXT_MUTED, font=theme.ui_font(),
+            wraplength=240)
         self._empty.place(relx=0.5, rely=0.5, anchor="center")
 
     # ----- following the component -----
@@ -461,13 +440,13 @@ class AnalysisPanel(ctk.CTkFrame):
         available = self._store.available_series(self.component)
         self._sync_rows(available)
         if not available:
-            for widget in (self._choices, self._plot_canvas, self._stats):
+            for widget in (self._choices, self._plot_widget, self._stats):
                 widget.grid_remove()
             self._empty.place(relx=0.5, rely=0.5, anchor="center")
             return
         self._empty.place_forget()
         self._choices.grid()
-        self._plot_canvas.grid()
+        self._plot_widget.grid()
         self._stats.grid()
 
         chosen = [key for key in available if self._rows[key].var.get()]
@@ -484,41 +463,46 @@ class AnalysisPanel(ctk.CTkFrame):
                 row.stats.grid_remove()
         self._draw_series(shown)
 
+    @staticmethod
+    def _style(axis, grid=True):
+        """Light axes: white plot area, pale frame and grid, muted tick labels."""
+        axis.set_facecolor(theme.BG)
+        for spine in axis.spines.values():
+            spine.set_color(theme.BORDER)
+        axis.tick_params(labelsize=9, color=theme.BORDER, labelcolor=theme.TEXT_MUTED)
+        axis.margins(x=0.04, y=0.12)
+        if grid:
+            axis.grid(True, color=theme.BORDER, linewidth=0.8)
+
     def _draw_series(self, shown):
-        """Draw the chosen series, each on its own scale."""
-        canvas = self._plot_canvas
-        canvas.delete("all")
-        width, height = canvas.winfo_width(), canvas.winfo_height()
-        left, top, right, bottom = PLOT_MARGIN
-        if width < left + right + 40 or height < top + bottom + 40:
-            return                          # not laid out yet: <Configure> redraws
-        box = (left, top, width - right, height - bottom)
-        canvas.create_rectangle(*box, outline=theme.BORDER, fill=theme.BG)
+        """Plot the chosen series: the first against the left axis, the rest the right."""
+        figure = self._figure
+        figure.clear()
+        left = figure.add_subplot(111)
+        self._style(left)
         if not shown:
-            canvas.create_text(width / 2, height / 2, text="Tick a series to plot it.",
-                               fill=theme.TEXT_MUTED, font=theme.ui_font())
-            return
-        mid = (box[1] + box[3]) / 2
-        canvas.create_line(box[0], mid, box[2], mid, fill=theme.BORDER, dash=(2, 4))
-        t0 = min(points[0][0] for _row, points, _s in shown)
-        t1 = max(points[-1][0] for _row, points, _s in shown)
-        for number, (row, points, stats) in enumerate(shown):
-            coords = plot_coords(points, t0, t1, stats.minimum, stats.maximum, box)
-            if len(coords) >= 4:
-                canvas.create_line(coords, fill=row.colour, width=2, joinstyle="round")
-            if len(points) <= MARKER_LIMIT:
-                for x, y in zip(coords[::2], coords[1::2]):
-                    canvas.create_oval(x - 3, y - 3, x + 3, y + 3,
-                                       fill=row.colour, outline=row.colour)
-            if number < 2:                  # the first series on the left axis, the second on the right
-                x, anchor = (box[0] - 4, "e") if number == 0 else (box[2] + 4, "w")
-                for y, value in ((box[1], stats.maximum), (box[3], stats.minimum)):
-                    canvas.create_text(x, y, text=number_text(value), anchor=anchor,
-                                       fill=row.colour, font=theme.mono_font(theme.SIZE_LOG))
-        canvas.create_text(box[0], box[3] + 4, text="0 s", anchor="nw",
-                           fill=theme.TEXT_MUTED, font=theme.ui_font(theme.SIZE_SMALL))
-        canvas.create_text(box[2], box[3] + 4, text=f"{t1 - t0:.1f} s", anchor="ne",
-                           fill=theme.TEXT_MUTED, font=theme.ui_font(theme.SIZE_SMALL))
+            left.set_xticks([])
+            left.set_yticks([])
+            left.text(0.5, 0.5, "Tick a series to plot it.", transform=left.transAxes,
+                      ha="center", va="center", color=theme.TEXT_MUTED, fontsize=10)
+        else:
+            t0 = min(points[0][0] for _row, points, _stats in shown)
+            right = None
+            for number, (row, points, _stats) in enumerate(shown):
+                axis = left
+                if number:
+                    if right is None:
+                        right = left.twinx()
+                        self._style(right, grid=False)
+                    axis = right
+                axis.plot([time - t0 for time, _value in points],
+                          [value for _time, value in points], color=row.colour,
+                          linewidth=2, solid_joinstyle="round", markersize=4.5,
+                          marker="o" if len(points) <= MARKER_LIMIT else None)
+                if number < 2:              # each axis wears the colour of its series
+                    axis.tick_params(axis="y", labelcolor=row.colour)
+            left.set_xlabel("seconds", color=theme.TEXT_MUTED, fontsize=9)
+        self._plot.draw_idle()
 
 
 class ComponentScreen(ctk.CTkFrame):
@@ -543,12 +527,12 @@ class ComponentScreen(ctk.CTkFrame):
         self._active_row = None     # the row whose bits are shown
         self._readings = {}         # {InfoKind: (value label, time label)}
         self._send_error = ""       # the last refusal from the backend
-        self.columnconfigure(1, weight=1)
+        self.columnconfigure(2, weight=1)
         self.rowconfigure(1, minsize=PANEL_MIN_HEIGHT)      # panels keep their height
         self.rowconfigure(2, weight=1)                      # the strip takes the rest
 
         header = ctk.CTkFrame(self, fg_color="transparent")
-        header.grid(row=0, column=0, columnspan=2, sticky="ew",
+        header.grid(row=0, column=0, columnspan=3, sticky="ew",
                     padx=theme.PAD, pady=(theme.PAD, theme.GAP))
         self.back_button = ctk.CTkButton(
             header, text="\u2190 Back", width=100, height=theme.BUTTON_HEIGHT,
@@ -557,103 +541,95 @@ class ComponentScreen(ctk.CTkFrame):
             text_color=theme.BUTTON_TEXT, font=theme.ui_font(bold=True),
             command=on_back)
         self.back_button.pack(side="left")
+        self._badge = ctk.CTkLabel(header, text="", width=render.BADGE, height=render.BADGE)
+        self._badge.pack(side="left", padx=(18, 12))
         self._title = ctk.CTkLabel(
             header, text_color=theme.TEXT,
-            font=theme.ui_font(theme.SIZE_LARGE + 6, bold=True))
-        self._title.pack(side="left", padx=16)
+            font=theme.ui_font(theme.SIZE_LARGE + 12, bold=True))
+        self._title.pack(side="left")
 
         self._build_left_panel()
 
         self._strip = MessageStrip(self)
-        self._strip.grid(row=2, column=0, columnspan=2, sticky="nsew",
+        self._strip.grid(row=2, column=0, columnspan=3, sticky="nsew",
                          padx=theme.PAD, pady=(0, theme.PAD))
 
         self._analysis = AnalysisPanel(self, runtime.bench.series)
-        self._analysis.grid(row=1, column=1, sticky="nsew",
+        self._analysis.grid(row=1, column=2, sticky="nsew",
                             padx=(theme.GAP // 2, theme.PAD), pady=(0, theme.PAD))
 
     # ----- layout -----
 
-    def _card(self, column, padx):
-        card = ctk.CTkFrame(
-            self, fg_color=theme.SURFACE, border_width=1,
-            border_color=theme.BORDER, corner_radius=theme.CARD_RADIUS)
-        card.grid(row=1, column=column, sticky="nsew", padx=padx,
-                  pady=(0, theme.PAD))
-        return card
-
-    def _section(self, panel, title):
-        """Start a section of the left panel: a thin line and a small heading."""
-        pad = theme.CARD_PAD
-        ctk.CTkFrame(panel, height=1, fg_color=theme.BORDER).pack(
-            fill="x", padx=pad, pady=(6, 0))
-        ctk.CTkLabel(
-            panel, text=title, anchor="w", height=18, text_color=theme.TEXT_FAINT,
-            font=theme.ui_font(theme.SIZE_SMALL, bold=True)
-        ).pack(fill="x", padx=pad, pady=(2, 0))
+    def _column(self, column, padx):
+        """A column of two stacked cards; the lower one takes the spare height."""
+        frame = ctk.CTkFrame(self, fg_color="transparent")
+        frame.grid(row=1, column=column, sticky="nsew", padx=padx, pady=(0, theme.PAD))
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(1, weight=1)
+        return frame
 
     def _build_left_panel(self):
-        """One card, top to bottom: link, status, controls, feedback."""
-        panel = self._card(0, (theme.PAD, theme.GAP // 2))
-        panel.configure(width=PANEL_WIDTH)
-        panel.pack_propagate(False)
+        """Two columns of cards: link and status, then controls and feedback."""
         pad = theme.CARD_PAD
+        left = self._column(0, (theme.PAD, theme.GAP // 2))
+        middle = self._column(1, (theme.GAP // 2, theme.GAP // 2))
+        gap = (0, theme.GAP)
 
         # --- link: the little PC, the link bits and the link in words ---
-        self._canvas = tkinter.Canvas(
-            panel, width=PC_WIDTH, height=PC_HEIGHT, bg=theme.SURFACE,
-            highlightthickness=0)
-        self._canvas.pack(padx=pad, pady=(10, 2))
-
-        top = ctk.CTkFrame(panel, fg_color="transparent")
-        top.pack(fill="x", padx=pad)
+        card, body = section_card(left, "Link")
+        card.grid(row=0, column=0, sticky="nsew", pady=gap)
+        self._pc_label = ctk.CTkLabel(body, text="", width=PC_WIDTH, height=PC_HEIGHT)
+        self._pc_label.pack(pady=(0, 6))
+        top = ctk.CTkFrame(body, fg_color="transparent")
+        top.pack(fill="x")
         self._pill = ctk.CTkLabel(
-            top, corner_radius=12, height=26, width=84,
-            font=theme.ui_font(bold=True))
+            top, corner_radius=14, height=30, width=92, font=theme.ui_font(bold=True))
         self._pill.pack(side="left")
         self._words = ctk.CTkLabel(
-            top, text_color=theme.TEXT_MUTED, font=theme.ui_font(),
-            anchor="w", justify="left", wraplength=PC_WIDTH - 96)
-        self._words.pack(side="left", padx=8)
+            top, text_color=theme.TEXT_MUTED, font=theme.ui_font(), anchor="w",
+            justify="left", wraplength=PC_WIDTH - 110)
+        self._words.pack(side="left", padx=10)
 
         # --- status: when it connected and how the tests went ---
-        self._section(panel, "STATUS")
+        card, body = section_card(left, "Status")
+        card.grid(row=1, column=0, sticky="nsew")
         self._values = {}
         for name in ("Last connected", "Tests performed", "Previous test"):
-            line = ctk.CTkFrame(panel, fg_color="transparent")
-            line.pack(fill="x", padx=pad, pady=(0, 1))
-            ctk.CTkLabel(
-                line, text=name, width=108, anchor="w", text_color=theme.TEXT_MUTED,
-                font=theme.ui_font(theme.SIZE_SMALL + 1)
-            ).pack(side="left", anchor="n")
+            ctk.CTkLabel(body, text=name, anchor="w", text_color=theme.TEXT_FAINT,
+                         font=theme.ui_font(theme.SIZE_SMALL, bold=True)
+                         ).pack(fill="x", pady=(6, 0))
             value = ctk.CTkLabel(
-                line, anchor="w", justify="left", wraplength=PC_WIDTH - 116,
-                text_color=theme.TEXT, font=theme.ui_font(theme.SIZE_SMALL + 1))
-            value.pack(side="left", fill="x", expand=True)
+                body, anchor="w", justify="left", wraplength=PC_WIDTH,
+                text_color=theme.TEXT, font=theme.ui_font(theme.SIZE_BODY))
+            value.pack(fill="x")
             self._values[name] = value
 
         # --- controls: what the user sends, and the bits that will go out ---
-        self._section(panel, "CONTROLS")
-        self._controls_frame = ctk.CTkFrame(panel, fg_color="transparent")
-        self._controls_frame.pack(fill="x", padx=pad)
+        card, body = section_card(middle, "Controls")
+        card.grid(row=0, column=0, sticky="nsew", pady=gap)
+        ctk.CTkFrame(body, width=MID_WIDTH - 2 * pad, height=1,
+                     fg_color="transparent").pack()         # sets the column width
+        self._controls_frame = ctk.CTkFrame(body, fg_color="transparent")
+        self._controls_frame.pack(fill="x")
         self._controls_frame.columnconfigure(0, weight=1)
         self._bits = ctk.CTkLabel(
-            panel, anchor="w", justify="left", text_color=theme.TEXT,
-            font=theme.mono_font(theme.SIZE_SMALL), wraplength=PC_WIDTH)
-        self._bits.pack(fill="x", padx=pad)
+            body, anchor="w", justify="left", text_color=theme.TEXT,
+            font=theme.mono_font(theme.SIZE_SMALL), wraplength=MID_WIDTH - 2 * pad)
+        self._bits.pack(fill="x", pady=(4, 0))
         self._note = ctk.CTkLabel(
-            panel, anchor="w", justify="left", text_color=theme.RED,
-            font=theme.ui_font(theme.SIZE_SMALL + 1), wraplength=PC_WIDTH)
-        self._note_pad = pad        # the note is shown only when it has text
+            body, anchor="w", justify="left", text_color=theme.RED,
+            font=theme.ui_font(theme.SIZE_BODY), wraplength=MID_WIDTH - 2 * pad)
 
         # --- feedback: what the micro sends back, and the test it answers ---
-        self._section(panel, "FEEDBACK")
-        self._feedback_frame = ctk.CTkFrame(panel, fg_color="transparent")
-        self._feedback_frame.pack(fill="x", padx=pad)
+        card, body = section_card(middle, "Feedback")
+        card.grid(row=1, column=0, sticky="nsew")
+        self._feedback_frame = ctk.CTkFrame(body, fg_color="transparent")
+        self._feedback_frame.pack(fill="x")
+        self._feedback_frame.columnconfigure(0, weight=1)
         self._test_label = ctk.CTkLabel(
-            panel, anchor="w", justify="left", font=theme.ui_font(bold=True),
-            wraplength=PC_WIDTH)
-        self._test_label.pack(fill="x", padx=pad, pady=(2, 10))
+            body, anchor="w", justify="left", font=theme.ui_font(theme.SIZE_BODY, bold=True),
+            wraplength=MID_WIDTH - 2 * pad)
+        self._test_label.pack(fill="x", pady=(6, 0))
 
     # ----- controls and feedback: built from the profile -----
 
@@ -662,7 +638,7 @@ class ComponentScreen(ctk.CTkFrame):
         for frame in (self._controls_frame, self._feedback_frame):
             for child in frame.winfo_children():
                 child.destroy()
-        self._rows, self._readings = [], {}
+        self._rows, self._readings, self._sparks = [], {}, {}
         self._active_row, self._send_error = None, ""
 
         specs = components.controls(self.component)
@@ -684,23 +660,37 @@ class ComponentScreen(ctk.CTkFrame):
                 self._feedback_frame, text="No readings defined yet",
                 anchor="w", text_color=theme.TEXT_MUTED, font=theme.ui_font()
             ).grid(row=0, column=0, sticky="w", pady=4)
+        self._sparks = {}
         for index, spec in enumerate(readings):
+            top = 3 * index
             ctk.CTkLabel(
-                self._feedback_frame, text=spec.label, anchor="w",
-                text_color=theme.TEXT_MUTED, font=theme.ui_font()
-            ).grid(row=index, column=0, sticky="w")
-            value = ctk.CTkLabel(
-                self._feedback_frame, anchor="e", text_color=theme.TEXT,
-                font=theme.mono_font(theme.SIZE_LARGE, bold=True))
-            value.grid(row=index, column=1, sticky="e", padx=(16, 0))
+                self._feedback_frame, text=spec.label.upper(), anchor="w",
+                text_color=theme.TEXT_FAINT, font=theme.ui_font(theme.SIZE_SMALL, bold=True)
+            ).grid(row=top, column=0, sticky="w")
             when = ctk.CTkLabel(
-                self._feedback_frame, anchor="w", text_color=theme.TEXT_FAINT,
+                self._feedback_frame, anchor="e", text_color=theme.TEXT_FAINT,
                 font=theme.ui_font(theme.SIZE_SMALL))
-            when.grid(row=index, column=2, sticky="w", padx=(12, 0))
+            when.grid(row=top, column=1, sticky="e")
+            value = ctk.CTkLabel(
+                self._feedback_frame, anchor="w", text_color=theme.TEXT,
+                font=theme.mono_font(theme.SIZE_LARGE + 14, bold=True))
+            value.grid(row=top + 1, column=0, columnspan=2, sticky="w")
+            spark = ctk.CTkLabel(self._feedback_frame, text="", width=SPARK_WIDTH,
+                                 height=SPARK_HEIGHT)
+            spark.grid(row=top + 2, column=0, columnspan=2, sticky="w", pady=(2, 4))
+            self._sparks[spec.kind] = [spark, []]
+            self._draw_spark(spec.kind)
             self._readings[spec.kind] = (value, when, spec)
 
         self._strip.clear()
         self._update_preview()
+
+    def _draw_spark(self, kind):
+        """Redraw one reading's trend line from its stored points."""
+        spark, points = self._sparks[kind]
+        spark.configure(image=render.ctk_image(
+            render.trend(spark_coords(points), SPARK_WIDTH, SPARK_HEIGHT),
+            SPARK_WIDTH, SPARK_HEIGHT))
 
     # ----- controls: the user acts -----
 
@@ -738,7 +728,7 @@ class ComponentScreen(ctk.CTkFrame):
         note = active_note or (link_problem if self._rows else "") or self._send_error
         self._note.configure(text=note)
         if note:
-            self._note.pack(fill="x", padx=self._note_pad, after=self._bits)
+            self._note.pack(fill="x", after=self._bits)
         else:
             self._note.pack_forget()
 
@@ -771,7 +761,12 @@ class ComponentScreen(ctk.CTkFrame):
 
         link = state.link_code
         if link != previous_link:
-            draw_little_pc(self._canvas, self.component, link)
+            self._pc_label.configure(image=render.ctk_image(
+                render.little_pc(self.component, link, PC_WIDTH, PC_HEIGHT),
+                PC_WIDTH, PC_HEIGHT))
+            self._badge.configure(image=render.ctk_image(
+                render.badge(self.component, link != LinkCode.NONE),
+                render.BADGE, render.BADGE))
         background, text = theme.LINK_COLORS[link]
         self._pill.configure(text=f"link {link.bits}", fg_color=background,
                              text_color=text)
@@ -806,6 +801,10 @@ class ComponentScreen(ctk.CTkFrame):
             else:
                 value.configure(text=NO_VALUE)
                 when.configure(text="")
+            points = spark_points(history, kind)
+            if points != self._sparks[kind][1]:
+                self._sparks[kind][1] = points
+                self._draw_spark(kind)
 
         text, kind = result_line(pending, state.previous_test)
         colour = {TEST_PENDING: theme.ACCENT, TEST_PASSED: theme.GREEN,

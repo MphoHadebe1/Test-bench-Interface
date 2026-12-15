@@ -4,10 +4,10 @@ tests/test_analysis_panel.py - Checks the analysis panel (step 3.7)
 Purpose:
     Part A proves the pure helpers of ui/component_screen.py with no window:
     plot_coords (scaling, a flat series, cutting a long series down without
-    losing a spike) and the statistics text.
+    losing a spike; it positions the trend line) and the statistics text.
     Part B builds the real AnalysisPanel on a real SeriesStore and drives it:
-    the list of series, plotting them, the statistics, ticking a series off,
-    new data arriving, and a component with no data. It needs a display; with
+    the list of series, plotting them with matplotlib, the statistics, ticking a
+    series off, new data arriving, and a component with no data. It needs a display; with
     none it says so and skips, and Part A still decides pass or fail.
     On Linux without a screen, run it as:  xvfb-run -a python -m tests.test_analysis_panel
 
@@ -71,11 +71,10 @@ def part_a():
                                     average=5.0)).endswith(f"rate {cs.NO_VALUE}"))
 
 
-def lines(panel):
-    """The plotted lines and dots of the panel's canvas, by kind."""
-    canvas = panel._plot_canvas
-    kinds = [canvas.type(item) for item in canvas.find_all()]
-    return kinds.count("line"), kinds.count("oval")
+def plotted(panel):
+    """The lines on the plot, across both axes: [(x values, y values, marker, colour)]."""
+    return [(list(line.get_xdata()), list(line.get_ydata()), line.get_marker(), line.get_color())
+            for axis in panel._figure.axes for line in axis.lines]
 
 
 def wait(root, seconds):
@@ -89,7 +88,7 @@ def part_b():
     try:
         import customtkinter as ctk
         root = ctk.CTk()
-        root.geometry("360x560")
+        root.geometry("420x560")
     except Exception as error:      # no display
         print(f"SKIP  Part B needs a display ({type(error).__name__}); Part A decides")
         return
@@ -100,21 +99,29 @@ def part_b():
         panel.show_component(ESC)
         root.update()
         check("no data: the quiet sentence shows and there is no plot",
-              panel._empty.winfo_ismapped() and not panel._plot_canvas.winfo_ismapped())
+              panel._empty.winfo_ismapped() and not panel._plot_widget.winfo_ismapped())
 
         for step in range(4):
             store.add(ESC, InfoKind.THROTTLE, Source.SENT, 100.0 + step, 10 * step)
             store.add(ESC, InfoKind.RPM, Source.RECEIVED, 100.1 + step, 400 * step)
         panel.refresh()
-        wait(root, 0.4)
+        wait(root, 0.5)
         labels = [row.box.cget("text") for row in panel._rows.values()]
         check("the available series are listed", labels == ["RPM (received)", "Throttle (sent)"])
         check("with data the sentence is gone and the plot shows",
-              not panel._empty.winfo_ismapped() and panel._plot_canvas.winfo_ismapped())
-        check("both series are plotted (a line each, and a dot per point)",
-              lines(panel)[0] >= 3 and lines(panel)[1] == 8)
-
+              not panel._empty.winfo_ismapped() and panel._plot_widget.winfo_ismapped())
+        lines = plotted(panel)
         rpm = panel._rows[SeriesKey(InfoKind.RPM, Source.RECEIVED)]
+        check("both series are plotted, each against its own axis",
+              len(lines) == 2 and len(panel._figure.axes) == 2)
+        check("each line has the series' values, time counted from the first point",
+              lines[0][1] == [0, 400, 800, 1200] and lines[1][1] == [0, 10, 20, 30]
+              and abs(lines[0][0][0] - 0.1) < 1e-9 and lines[1][0][0] == 0)
+        check("a short series gets dots, and each line has its series colour",
+              all(line[2] == "o" for line in lines) and lines[0][3] == rpm.colour)
+        check("the picture really reached the screen (the figure was drawn)",
+              panel._plot.get_tk_widget().winfo_width() > 100)
+
         expected = cs.stats_text(store.stats(ESC, InfoKind.RPM, Source.RECEIVED))
         check("the statistics match the series",
               rpm.stats.cget("text") == f"RPM (received)\n{expected}"
@@ -124,15 +131,21 @@ def part_b():
         panel._redraw()
         root.update()
         check("ticking a series off removes its line and its statistics",
-              lines(panel)[1] == 4 and not rpm.stats.winfo_ismapped())
+              len(plotted(panel)) == 1 and plotted(panel)[0][1] == [0, 10, 20, 30]
+              and not rpm.stats.winfo_ismapped())
         rpm.var.set(True)
         panel._redraw()
 
         store.add(ESC, InfoKind.RPM, Source.RECEIVED, 110.0, 2000)
         panel.refresh()
-        wait(root, 0.4)
+        wait(root, 0.5)
         check("new data arriving updates the plot and the statistics",
-              "count 5" in rpm.stats.cget("text") and "latest 2000" in rpm.stats.cget("text"))
+              plotted(panel)[0][1][-1] == 2000 and "count 5" in rpm.stats.cget("text"))
+
+        for row in panel._rows.values():
+            row.var.set(False)
+        panel._redraw()
+        check("nothing ticked: no line, and a hint instead", plotted(panel) == [])
 
         panel.show_component(Component.GPS)
         root.update()

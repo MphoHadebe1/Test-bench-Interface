@@ -52,14 +52,14 @@ from ui import theme
 
 # (key, title, width, stretch, anchor)
 COLUMNS = [
-    ("time", "Time", 110, False, "w"),
-    ("direction", "Direction", 125, False, "w"),
+    ("time", "Time", 135, False, "w"),
+    ("direction", "Direction", 140, False, "w"),
     ("hex", "Hex", 300, True, "w"),
     ("text", "Text", 180, True, "w"),
-    ("length", "Length", 70, False, "e"),
+    ("length", "Length", 85, False, "e"),
 ]
 
-ROW_HEIGHT = 22
+ROW_HEIGHT = 26
 STYLE_NAME = "Log.Treeview"
 
 # What the Direction cell shows, and the row tag that colours it.
@@ -102,8 +102,8 @@ def _fixed_map(style, option):
             if entry[:2] != ("!disabled", "!selected")]
 
 
-def _configure_style():
-    """Give the table the flat dark look from theme.py."""
+def _configure_style(scale):
+    """Give the table the light look from theme.py, sized for the display scaling."""
     style = ttk.Style()
     style.theme_use("clam")     # the plain theme that can be fully recoloured
     style.map("Treeview", foreground=_fixed_map(style, "foreground"),
@@ -112,7 +112,7 @@ def _configure_style():
     style.configure(
         STYLE_NAME, background=theme.SURFACE, fieldbackground=theme.SURFACE,
         foreground=theme.TEXT, borderwidth=0, relief="flat",
-        rowheight=ROW_HEIGHT, font=theme.mono_font(theme.SIZE_LOG))
+        rowheight=round(ROW_HEIGHT * scale), font=theme.mono_font(theme.SIZE_LOG))
     style.map(
         STYLE_NAME,
         background=[("selected", theme.BLUE_SOFT)],
@@ -123,7 +123,7 @@ def _configure_style():
     style.configure(
         heading, background=theme.TABLE_HEAD, foreground=theme.TEXT_MUTED,
         font=theme.ui_font(theme.SIZE_SMALL, bold=True),
-        relief="flat", borderwidth=0, padding=(8, 5))
+        relief="flat", borderwidth=0, padding=(round(8 * scale), round(5 * scale)))
     style.map(heading, background=[("active", theme.TABLE_HEAD)])
 
 
@@ -138,7 +138,8 @@ class LogTable(ctk.CTkFrame):
                 it with grid().
         """
         super().__init__(parent, fg_color="transparent")
-        _configure_style()
+        self._scale = self._get_widget_scaling()    # 1.0 at 100 percent display scaling
+        _configure_style(self._scale)
 
         self.auto_scroll = True
         self._iids = deque()        # one tree item per row, oldest first
@@ -157,7 +158,8 @@ class LogTable(ctk.CTkFrame):
             columns=[column[0] for column in COLUMNS])
         for key, title, width, stretch, anchor in COLUMNS:
             self.tree.heading(key, text=title, anchor=anchor)
-            self.tree.column(key, width=width, minwidth=min(width, 70),
+            self.tree.column(key, width=round(width * self._scale),
+                             minwidth=round(min(width, 70) * self._scale),
                              stretch=stretch, anchor=anchor)
         self.tree.tag_configure("odd", background=theme.SURFACE_ALT)
         self.tree.tag_configure("even", background=theme.SURFACE)

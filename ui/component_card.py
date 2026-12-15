@@ -9,6 +9,7 @@ What this file holds:
     - last_connected_text(timestamp)   "Never connected" or the date and time
     - previous_test_text(test)         "No tests yet" or one line such as
                                        "Throttle 40 -> RPM 1600, Passed, 0.06 s"
+    - tests_text(state)                "N (P passed, F no reply)", used by the component screen
     - ComponentCard, a card (CTkFrame) with:
         refresh(state)   redraws from a bench_core.ComponentState. Only the
                          widgets whose text changed are touched, so calling
@@ -21,7 +22,8 @@ What this file holds:
         link pill        the two link bits, coloured by theme.LINK_COLORS
         link words       LinkCode.words, e.g. "No connection"
         Last connected   kept when the link is lost (it is a history fact)
-        Tests performed  total, with passed and no-reply counts once any ran
+        Tests tiles      three big numbers: tests run, passed, no reply
+        the icon         the component's icon (ui/render.py), green once connected
         Previous test    value sent, feedback and outcome, duration
 
 What this file does NOT do:
@@ -32,11 +34,10 @@ What this file does NOT do:
 import customtkinter as ctk
 
 from component_log import format_time
-from models import TestOutcome
-from ui import theme
+from models import LinkCode, TestOutcome
+from ui import render, theme
 
 ARROW = "\u2192"
-LABEL_WIDTH = 120
 
 
 def _bind_click(widget, handler):
@@ -86,48 +87,58 @@ class ComponentCard(ctk.CTkFrame):
             parent, fg_color=theme.SURFACE, border_width=1,
             border_color=theme.BORDER, corner_radius=theme.CARD_RADIUS)
         self.component = component
-        self.columnconfigure(1, weight=1)
+        self.columnconfigure(0, weight=1)
         self._shown = None      # what is on screen, so unchanged text is not redrawn
         self._badged = False
+        pad = theme.CARD_PAD
 
         top = ctk.CTkFrame(self, fg_color="transparent")
-        top.grid(row=0, column=0, columnspan=2, sticky="ew",
-                 padx=theme.CARD_PAD, pady=(theme.CARD_PAD, 4))
-        top.columnconfigure(0, weight=1)
+        top.grid(row=0, column=0, sticky="ew", padx=pad, pady=(pad, 8))
+        top.columnconfigure(1, weight=1)
+        self._icon = ctk.CTkLabel(top, text="", width=render.BADGE, height=render.BADGE)
+        self._icon.grid(row=0, column=0, rowspan=2, padx=(0, 14))
         ctk.CTkLabel(
             top, text=component.value, text_color=theme.TEXT, anchor="w",
-            font=theme.ui_font(theme.SIZE_LARGE + 2, bold=True)
-        ).grid(row=0, column=0, sticky="w")
+            font=theme.ui_font(theme.SIZE_LARGE + 6, bold=True)
+        ).grid(row=0, column=1, sticky="sw")
+        self._words = ctk.CTkLabel(
+            top, anchor="w", font=theme.ui_font(), text_color=theme.TEXT_MUTED)
+        self._words.grid(row=1, column=1, sticky="nw")
         self._chip = ctk.CTkLabel(
-            top, text="Just connected", corner_radius=12, height=26,
+            top, text="Just connected", corner_radius=14, height=30,
             fg_color=theme.BLUE_SOFT, text_color=theme.ACCENT,
             font=theme.ui_font(bold=True))
-        self._chip.grid(row=0, column=1, sticky="e", padx=(0, 8))
+        self._chip.grid(row=0, column=2, rowspan=2, sticky="e", padx=(0, 8))
         self._chip.grid_remove()
         self._pill = ctk.CTkLabel(
-            top, corner_radius=12, height=26, width=84,
-            font=theme.ui_font(bold=True))
-        self._pill.grid(row=0, column=2, sticky="e")
+            top, corner_radius=14, height=30, width=92, font=theme.ui_font(bold=True))
+        self._pill.grid(row=0, column=3, rowspan=2, sticky="e")
 
-        self._words = ctk.CTkLabel(
-            self, anchor="w", font=theme.ui_font(),
-            text_color=theme.TEXT_MUTED)
-        self._words.grid(row=1, column=0, columnspan=2, sticky="w",
-                         padx=theme.CARD_PAD, pady=(0, 10))
+        tiles = ctk.CTkFrame(self, fg_color="transparent")
+        tiles.grid(row=1, column=0, sticky="ew", padx=pad, pady=(0, 10))
+        self._tiles = {}
+        for column, name in enumerate(("Tests", "Passed", "No reply")):
+            tiles.columnconfigure(column, weight=1, uniform="tile")
+            tile = ctk.CTkFrame(tiles, fg_color=theme.BG, border_width=1,
+                                border_color=theme.BORDER, corner_radius=12)
+            tile.grid(row=0, column=column, sticky="ew", padx=(0 if column == 0 else 6, 0))
+            number = ctk.CTkLabel(tile, font=theme.ui_font(theme.SIZE_LARGE + 12, bold=True))
+            number.pack(pady=(8, 0))
+            ctk.CTkLabel(tile, text=name, text_color=theme.TEXT_MUTED,
+                         font=theme.ui_font(theme.SIZE_SMALL)).pack(pady=(0, 8))
+            self._tiles[name] = number
 
         self._values = {}
-        for row, name in enumerate(
-                ("Last connected", "Tests performed", "Previous test"), start=2):
+        for row, name in enumerate(("Last connected", "Previous test"), start=2):
             ctk.CTkLabel(
-                self, text=name, anchor="nw", width=LABEL_WIDTH,
-                text_color=theme.TEXT_FAINT, font=theme.ui_font(theme.SIZE_SMALL + 1)
-            ).grid(row=row, column=0, sticky="nw",
-                   padx=(theme.CARD_PAD, 0), pady=(3, 3 if row < 4 else theme.CARD_PAD))
+                self, text=name, anchor="w", text_color=theme.TEXT_FAINT,
+                font=theme.ui_font(theme.SIZE_SMALL, bold=True)
+            ).grid(row=2 * row - 2, column=0, sticky="w", padx=pad)
             value = ctk.CTkLabel(
-                self, anchor="nw", justify="left", wraplength=330,
-                text_color=theme.TEXT, font=theme.ui_font())
-            value.grid(row=row, column=1, sticky="nw",
-                       padx=(8, theme.CARD_PAD), pady=(3, 3 if row < 4 else theme.CARD_PAD))
+                self, anchor="w", justify="left", wraplength=420,
+                text_color=theme.TEXT, font=theme.ui_font(theme.SIZE_BODY))
+            value.grid(row=2 * row - 1, column=0, sticky="w", padx=pad,
+                       pady=(0, 8 if row < 3 else pad))
             self._values[name] = value
         if on_click is not None:
             _bind_click(self, lambda: on_click(component))
@@ -156,8 +167,15 @@ class ComponentCard(ctk.CTkFrame):
         self._pill.configure(text=f"link {link.bits}", fg_color=background,
                              text_color=text)
         self._words.configure(text=link.words)
+        self._icon.configure(image=render.ctk_image(
+            render.badge(self.component, link != LinkCode.NONE), render.BADGE, render.BADGE))
+        for name, count, colour in (
+                ("Tests", state.tests_total, theme.TEXT),
+                ("Passed", state.tests_passed, theme.GREEN),
+                ("No reply", state.tests_no_reply, theme.AMBER)):
+            self._tiles[name].configure(
+                text=str(count), text_color=colour if count else theme.TEXT_FAINT)
         self._values["Last connected"].configure(
             text=last_connected_text(state.last_connected))
-        self._values["Tests performed"].configure(text=tests_text(state))
         self._values["Previous test"].configure(
             text=previous_test_text(state.previous_test))

@@ -7,7 +7,7 @@ Purpose:
     Values follow STRUCTURE.md ("Look of the window").
 
 What this file holds:
-    - Window title and sizes (starts 1100 x 840, minimum 960 x 780)
+    - Window title and sizes (starts 1200 x 880, minimum 1140 x 820)
     - Light palette: white page, pale-blue cards, blue borders, navy text
     - Blue header band (HEADER_*) and its navigation buttons (NAV_*)
     - State colours: connected green, disconnected/idle grey, error red,
@@ -23,7 +23,7 @@ What this file holds:
     - Diagram colours: box fill, box outline, and the line when resting
     - Fonts: Segoe UI for labels (ui_font) and Consolas for hex and log
       text (mono_font); the log table uses the smaller SIZE_LOG
-    - Spacing: 16 px card padding, 12 px gap, 12 px corner radius
+    - Spacing: 18 px card padding, 14 px gap, 16 px corner radius
     - mix(): blends two colours, used to fade the moving light
 
 What this file does NOT do:
@@ -35,10 +35,10 @@ from models import CommState, ConnectionState, Direction, LinkCode
 # ----- window -----
 APPEARANCE_MODE = "light"
 WINDOW_TITLE = "Protocol monitor"
-WINDOW_WIDTH = 1100
-WINDOW_HEIGHT = 840
-WINDOW_MIN_WIDTH = 960
-WINDOW_MIN_HEIGHT = 780
+WINDOW_WIDTH = 1200
+WINDOW_HEIGHT = 880
+WINDOW_MIN_WIDTH = 1140
+WINDOW_MIN_HEIGHT = 820
 
 # ----- page and cards -----
 BG = "#FFFFFF"            # white page
@@ -49,7 +49,8 @@ BORDER = "#C9D9EF"
 BUTTON_HOVER = "#E2ECFA"
 
 # ----- header band and navigation -----
-HEADER_BG = "#1456C8"     # solid blue band at the top of the window
+HEADER_BG = "#1456C8"     # the blue band at the top of the window: left end
+HEADER_BG2 = "#3A8BFF"    # ...and its right end (the band is a gradient)
 HEADER_TEXT = "#FFFFFF"
 NAV_ACTIVE = ("#FFFFFF", "#1456C8")      # (background, text) of the open screen
 NAV_IDLE = ("#2F6FDC", "#FFFFFF")        # (background, text) of the others
@@ -144,10 +145,10 @@ LINE_ERROR = RED
 FONT_UI = "Segoe UI"
 FONT_MONO = "Consolas"
 
-SIZE_SMALL = 11
-SIZE_BODY = 13
-SIZE_LARGE = 16
-SIZE_LOG = 11             # the log table is a size smaller than the rest
+SIZE_SMALL = 12
+SIZE_BODY = 14
+SIZE_LARGE = 18
+SIZE_LOG = 13             # the log table is a size smaller than the rest
 
 
 def ui_font(size=SIZE_BODY, bold=False):
@@ -176,9 +177,9 @@ def mix(colour_a, colour_b, amount):
 
 
 # ----- spacing and shape -----
-PAD = 16              # outside edge of the window
-GAP = 12              # between cards
-CARD_PAD = 16         # inside a card
-CARD_RADIUS = 12
-BUTTON_HEIGHT = 36
-BUTTON_RADIUS = 8
+PAD = 20              # outside edge of the window
+GAP = 14              # between cards
+CARD_PAD = 18         # inside a card
+CARD_RADIUS = 16
+BUTTON_HEIGHT = 40
+BUTTON_RADIUS = 10

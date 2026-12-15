@@ -6,8 +6,9 @@ Purpose:
     blue header band, and calls the backend every UI_POLL_MS.
 
 What this file holds:
-    - AppWindow, a 1100 x 840 white window titled "Protocol monitor":
-        header band   the title and two navigation buttons: Overview and
+    - AppWindow, a 1200 x 880 white window titled "Protocol monitor":
+        header band   a smooth blue gradient (ui/render.py) with the logo, the
+                      title and two navigation buttons: Overview and
                       Raw link view (the open screen is the white button)
         screens       Overview   the 2x2 component cards (OverviewScreen)
                       Component  the component's event screen (left and middle panels)
@@ -39,7 +40,7 @@ import customtkinter as ctk
 
 import config
 import navigator
-from ui import theme
+from ui import render, theme
 from ui.controls import Controls
 from ui.component_screen import ComponentScreen
 from ui.counters import CountersDisplay
@@ -50,6 +51,7 @@ from ui.status_bar import StatusBar
 
 OVERVIEW, COMPONENT, RAW = "overview", "component", "raw"
 NAV_BUTTONS = ((OVERVIEW, "Overview"), (RAW, "Raw link view"))
+HEADER_HEIGHT = 60
 
 
 class AppWindow(ctk.CTk):
@@ -87,22 +89,35 @@ class AppWindow(ctk.CTk):
     # ----- screens -----
 
     def _build_header(self):
-        header = ctk.CTkFrame(self, fg_color=theme.HEADER_BG, corner_radius=0)
-        header.grid(row=0, column=0, sticky="ew")
-        ctk.CTkLabel(
-            header, text=theme.WINDOW_TITLE, text_color=theme.HEADER_TEXT,
-            font=theme.ui_font(theme.SIZE_LARGE, bold=True)
-        ).pack(side="left", padx=theme.PAD, pady=10)
-
+        """The gradient band (a picture from ui/render.py) with the navigation on top."""
+        self._header = ctk.CTkFrame(self, height=HEADER_HEIGHT, corner_radius=0,
+                                    fg_color=theme.HEADER_BG)
+        self._header.grid(row=0, column=0, sticky="ew")
+        self._header_art = ctk.CTkLabel(self._header, text="", fg_color="transparent")
+        self._header_art.place(x=0, y=0, relwidth=1, relheight=1)
+        self._header_job = None
+        self._header.bind("<Configure>", self._paint_header)
         self._nav = {}
-        for name, text in reversed(NAV_BUTTONS):
+        for number, (name, text) in enumerate(reversed(NAV_BUTTONS)):
             button = ctk.CTkButton(
-                header, text=text, width=120, height=30,
+                self._header, text=text, width=130, height=34,
                 corner_radius=theme.BUTTON_RADIUS, border_width=0,
                 font=theme.ui_font(bold=True),
                 command=self._go_overview if name == OVERVIEW else lambda: self.show(RAW))
-            button.pack(side="right", padx=(0, 8), pady=10)
+            button.place(relx=1.0, x=-(theme.PAD + number * 142), rely=0.5, anchor="e")
             self._nav[name] = button
+
+    def _paint_header(self, _event):
+        """The band changed size: draw it again once the resizing settles."""
+        if self._header_job is not None:
+            self.after_cancel(self._header_job)
+        self._header_job = self.after(60, self._draw_header)
+
+    def _draw_header(self):
+        self._header_job = None
+        width = max(1, round(self._header.winfo_width() / self._header._get_widget_scaling()))
+        self._header_art.configure(image=render.ctk_image(
+            render.header(width, HEADER_HEIGHT), width, HEADER_HEIGHT))
 
     def _build_screens(self):
         holder = ctk.CTkFrame(self, fg_color="transparent")
